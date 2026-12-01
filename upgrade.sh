@@ -21,6 +21,155 @@ XMX=4096m
 XSS=512k
 PERM=256m
 
+ABORT_NOTE="Aborting before any services are stopped or /ctsms is changed."
+
+die() {
+  echo "ERROR: $*" >&2
+  if [ -n "${ABORT_NOTE:-}" ]; then
+    echo "$ABORT_NOTE" >&2
+  fi
+  exit 1
+}
+
+urlencode_ref() {
+  printf '%s' "$1" | sed 's|/|%2F|g'
+}
+
+# Last HTTP status from a GitHub API GET, or 000 if the request did not complete.
+github_api_status() {
+  local url="$1"
+  local token="${2:-}"
+  local err code
+  if [ -n "$token" ]; then
+    err=$(wget --timeout=30 --tries=1 --server-response --output-document=/dev/null --header "Authorization: token ${token}" "$url" 2>&1 || true)
+  else
+    err=$(wget --timeout=30 --tries=1 --server-response --output-document=/dev/null "$url" 2>&1 || true)
+  fi
+  code=$(printf '%s\n' "$err" | sed -n 's/.*HTTP\/[0-9.][0-9.]* \([0-9][0-9][0-9]\).*/\1/p' | tail -n 1)
+  if [ -z "$code" ]; then
+    printf '000'
+  else
+    printf '%s' "$code"
+  fi
+}
+
+# $1 status, $2 what was checked, $3 message when GitHub reports that object missing (404 or 422)
+accept_github_code() {
+  case "$1" in
+    200) ;;
+    404|422) die "$3" ;;
+    401) die "GitHub rejected the token while checking ${2}." ;;
+    403) die "GitHub refused access while checking ${2} (HTTP 403). This is often an API rate limit, not proof that it is missing." ;;
+    000) die "Could not reach api.github.com to verify ${2}." ;;
+    *) die "GitHub returned HTTP ${1} while checking ${2}." ;;
+  esac
+}
+
+# $1 owner/repo, $2 ref, $3 token (optional), $4 role phrase such as "config repo" (optional)
+require_github_ref() {
+  local repo="$1"
+  local ref="$2"
+  local token="${3:-}"
+  local role="${4:-}"
+  local ref_esc repo_code ref_code place missing_repo
+  ref_esc=$(urlencode_ref "$ref")
+  if [ -n "$role" ]; then
+    place="${role} '${repo}'"
+  else
+    place="'${repo}'"
+  fi
+  repo_code=$(github_api_status "https://api.github.com/repos/${repo}" "$token")
+  if [ "$repo_code" != "200" ]; then
+    if [ -n "$token" ]; then
+      missing_repo="Config repo '${repo}' was not found, or the token cannot read it."
+    elif [ "$role" = "config repo" ]; then
+      missing_repo="Config repo '${repo}' was not found on GitHub."
+    else
+      missing_repo="Repository '${repo}' was not found on GitHub."
+    fi
+    accept_github_code "$repo_code" "$place" "$missing_repo"
+  fi
+  ref_code=$(github_api_status "https://api.github.com/repos/${repo}/commits/${ref_esc}" "$token")
+  accept_github_code "$ref_code" "branch or tag '${ref}' in ${place}" "Branch or tag '${ref}' was not found in ${place}."
+}
+
+# Non-master upgrades run: git checkout tags/$TAG
+require_ctsms_ref() {
+  local ref_esc code commit_code
+  if [ "$TAG" = "master" ]; then
+    require_github_ref "phoenixctms/ctsms" "master"
+    return
+  fi
+  ref_esc=$(urlencode_ref "$TAG")
+  code=$(github_api_status "https://api.github.com/repos/phoenixctms/ctsms/git/ref/tags/${ref_esc}")
+  case "$code" in
+    200) ;;
+    404)
+      commit_code=$(github_api_status "https://api.github.com/repos/phoenixctms/ctsms/commits/${ref_esc}")
+      if [ "$commit_code" = "200" ]; then
+        die "Tag '${TAG}' was not found in phoenixctms/ctsms. '${TAG}' exists there, but a non-master upgrade checks out tags/${TAG}, not a branch."
+      fi
+      if [ "$commit_code" != "404" ] && [ "$commit_code" != "422" ]; then
+        accept_github_code "$commit_code" "tag '${TAG}' in phoenixctms/ctsms" "Tag '${TAG}' was not found in phoenixctms/ctsms."
+      fi
+      die "Tag '${TAG}' was not found in phoenixctms/ctsms."
+      ;;
+    *) accept_github_code "$code" "tag '${TAG}' in phoenixctms/ctsms" "Tag '${TAG}' was not found in phoenixctms/ctsms." ;;
+  esac
+}
+
+require_config_repo_ssh() {
+  local key="$1"
+  local err out detail
+  err=$(mktemp)
+  out=$(mktemp)
+  if ! GIT_SSH_COMMAND="ssh -i ${key} -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/root/.ssh/known_hosts" \
+      git ls-remote "git@github.com:${CONFIG_REPO}.git" "refs/heads/${TAG}" "refs/tags/${TAG}" >"$out" 2>"$err"; then
+    if grep -qi "Repository not found" "$err"; then
+      rm -f "$err" "$out"
+      die "Config repo '${CONFIG_REPO}' was not found, or the deploy key cannot read it."
+    fi
+    if grep -qi "Permission denied" "$err"; then
+      rm -f "$err" "$out"
+      die "GitHub rejected the deploy key (${key}) for config repo '${CONFIG_REPO}'."
+    fi
+    if grep -qi "Host key verification failed" "$err"; then
+      rm -f "$err" "$out"
+      die "GitHub host key verification failed while reading config repo '${CONFIG_REPO}'. Run /ctsms/setup-config-deploy-key.sh."
+    fi
+    detail=$(tr '\n' ' ' < "$err")
+    rm -f "$err" "$out"
+    die "Could not read config repo '${CONFIG_REPO}' over SSH. ${detail}"
+  fi
+  if [ ! -s "$out" ]; then
+    rm -f "$err" "$out"
+    die "Branch or tag '${TAG}' was not found in config repo '${CONFIG_REPO}'."
+  fi
+  rm -f "$err" "$out"
+}
+
+require_upgrade_sources() {
+  if [[ ! "$TAG" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+    die "Branch or tag '${TAG}' is not a valid git ref."
+  fi
+  if [ -n "$CONFIG_REPO" ] && [[ ! "$CONFIG_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+    die "Config repo '${CONFIG_REPO}' must look like OWNER/repo."
+  fi
+  echo "Verifying branch or tag '${TAG}' ..."
+  require_github_ref "phoenixctms/install-debian" "$TAG"
+  require_github_ref "phoenixctms/master-data" "$TAG"
+  require_github_ref "phoenixctms/bulk-processor" "$TAG"
+  require_ctsms_ref
+  if [ -z "$CONFIG_REPO" ]; then
+    require_github_ref "phoenixctms/config-default" "$TAG" "" "config repo"
+  elif [ -n "$TOKEN" ]; then
+    require_github_ref "$CONFIG_REPO" "$TAG" "$TOKEN" "config repo"
+  fi
+}
+
+###verify branch and config repo before stopping services or replacing /ctsms
+require_upgrade_sources
+
 ###fetch config before wiping /ctsms: public default | PAT (TOKEN set) | SSH deploy key (CONFIG_REPO set, TOKEN empty)
 CONFIG_FROM_TAR=
 CONFIG_FROM_DIR=
@@ -41,6 +190,7 @@ else
   if ! command -v git >/dev/null 2>&1; then
     apt-get -q -y -o=Dpkg::Use-Pty=0 install git openssh-client
   fi
+  require_config_repo_ssh "$KEY"
   CONFIG_TMP_DIR="$(mktemp -d)"
   chmod 700 "$CONFIG_TMP_DIR"
   GIT_SSH_COMMAND="ssh -i $KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/root/.ssh/known_hosts" \
