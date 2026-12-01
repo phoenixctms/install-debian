@@ -49,24 +49,39 @@ urlencode_ref() {
 
 # HTTP status from a URL this host can reach. 000 if the request did not complete.
 # raw.githubusercontent.com answers here; github.com and api.github.com do not.
+# wget's exit status is authoritative: a quiet wgetrc, or a progress line split by
+# terminal control sequences, can omit the "200" this used to scrape. -4 matches the
+# IPv4 path that already works. --no-check-certificate matches the other downloads.
+HTTP_STATUS_DETAIL=
 http_status() {
   local url="$1"
   local token="${2:-}"
-  local err code
+  local err parsed code status=0
   if [ -n "$token" ]; then
-    err=$(wget --timeout=30 --tries=2 --server-response --output-document=/dev/null --header "Authorization: token ${token}" "$url" 2>&1 || true)
+    err=$(wget -4 -v --timeout=30 --tries=2 --no-check-certificate --server-response --output-document=/dev/null --header "Authorization: token ${token}" "$url" 2>&1) || status=$?
   else
-    err=$(wget --timeout=30 --tries=2 --server-response --output-document=/dev/null "$url" 2>&1 || true)
+    err=$(wget -4 -v --timeout=30 --tries=2 --no-check-certificate --server-response --output-document=/dev/null "$url" 2>&1) || status=$?
   fi
   err=$(printf '%s\n' "$err" | tr -d '\r')
-  code=$(printf '%s\n' "$err" | sed -n 's/.*HTTP\/[0-9.][0-9.]*[[:space:]]\([0-9][0-9][0-9]\).*/\1/p' | tail -n 1)
-  if [ -z "$code" ]; then
-    code=$(printf '%s\n' "$err" | sed -n 's/.*awaiting response\.\.\.[[:space:]]*\([0-9][0-9][0-9]\).*/\1/p' | tail -n 1)
+  parsed=$(printf '%s\n' "$err" | sed -n 's/.*HTTP\/[0-9.][0-9.]*[[:space:]]*\([0-9][0-9][0-9]\).*/\1/p' | tail -n 1)
+  if [ -z "$parsed" ]; then
+    parsed=$(printf '%s\n' "$err" | sed -n 's/.*awaiting response\.\.\.[[:space:]]*\([0-9][0-9][0-9]\).*/\1/p' | tail -n 1)
   fi
-  if [ -z "$code" ]; then
-    printf '000'
+  if [ "$status" -eq 0 ]; then
+    code=200
+  elif [ -n "$parsed" ]; then
+    code=$parsed
+  elif [ "$status" -eq 8 ]; then
+    code=404
   else
-    printf '%s' "$code"
+    code=000
+  fi
+  HTTP_CODE=$code
+  if [ "$code" = "000" ]; then
+    HTTP_STATUS_DETAIL=$(printf '%s\n' "$err" | tr '\n' ' ' | sed 's/[[:cntrl:]]//g; s/[[:space:]]\+/ /g; s/^ //; s/ $//')
+    HTTP_STATUS_DETAIL=${HTTP_STATUS_DETAIL:0:400}
+  else
+    HTTP_STATUS_DETAIL=
   fi
 }
 
@@ -76,7 +91,7 @@ accept_http_code() {
     200) ;;
     404) die "$3" ;;
     401) die "GitHub rejected the token while checking ${2}." ;;
-    000) die "Could not reach raw.githubusercontent.com to verify ${2}." ;;
+    000) die "Could not reach raw.githubusercontent.com to verify ${2}.${HTTP_STATUS_DETAIL:+ $HTTP_STATUS_DETAIL}" ;;
     *) die "GitHub returned HTTP ${1} while checking ${2}." ;;
   esac
 }
@@ -103,12 +118,14 @@ require_github_ref() {
     place="'${repo}'"
   fi
   file=$(sentinel_file "$repo")
-  ref_code=$(http_status "https://raw.githubusercontent.com/${repo}/${ref}/${file}" "$token")
+  http_status "https://raw.githubusercontent.com/${repo}/${ref}/${file}" "$token"
+  ref_code=$HTTP_CODE
   if [ "$ref_code" = "200" ]; then
     return
   fi
   if [ "$ref_code" = "404" ] && [ "$ref" != "master" ]; then
-    master_code=$(http_status "https://raw.githubusercontent.com/${repo}/master/${file}" "$token")
+    http_status "https://raw.githubusercontent.com/${repo}/master/${file}" "$token"
+    master_code=$HTTP_CODE
     if [ "$master_code" = "200" ]; then
       die "Branch or tag '${ref}' was not found in ${place}."
     fi
@@ -136,11 +153,13 @@ require_ctsms_ref() {
     require_github_ref "phoenixctms/ctsms" "master"
     return
   fi
-  code=$(http_status "https://codeload.github.com/phoenixctms/ctsms/tar.gz/refs/tags/${TAG}")
+  http_status "https://codeload.github.com/phoenixctms/ctsms/tar.gz/refs/tags/${TAG}"
+  code=$HTTP_CODE
   case "$code" in
     200) ;;
     404)
-      tree_code=$(http_status "https://raw.githubusercontent.com/phoenixctms/ctsms/${TAG}/pom.xml")
+      http_status "https://raw.githubusercontent.com/phoenixctms/ctsms/${TAG}/pom.xml"
+      tree_code=$HTTP_CODE
       if [ "$tree_code" = "200" ]; then
         die "Tag '${TAG}' was not found in phoenixctms/ctsms. '${TAG}' exists there, but a non-master upgrade checks out tags/${TAG}, not a branch."
       fi
@@ -214,10 +233,10 @@ CONFIG_FROM_TAR=
 CONFIG_FROM_DIR=
 CONFIG_TMP_DIR=
 if [ -z "$CONFIG_REPO" ]; then
-  wget --no-verbose --no-check-certificate --content-disposition https://codeload.github.com/phoenixctms/config-default/tar.gz/$TAG -O /ctsms/config.tar.gz
+  wget -4 --no-verbose --no-check-certificate --content-disposition https://codeload.github.com/phoenixctms/config-default/tar.gz/$TAG -O /ctsms/config.tar.gz
   CONFIG_FROM_TAR=1
 elif [ -n "$TOKEN" ]; then
-  wget --no-verbose --no-check-certificate --header "Authorization: token $TOKEN" --content-disposition https://codeload.github.com/$CONFIG_REPO/tar.gz/$TAG -O /ctsms/config.tar.gz
+  wget -4 --no-verbose --no-check-certificate --header "Authorization: token $TOKEN" --content-disposition https://codeload.github.com/$CONFIG_REPO/tar.gz/$TAG -O /ctsms/config.tar.gz
   CONFIG_FROM_TAR=1
 else
   KEY="${CTSMS_CONFIG_SSH_KEY:-/root/.ssh/ctsms_config_deploy}"
@@ -262,10 +281,10 @@ if [ -z "$UUID" ]; then
 fi
 rm /ctsms/ -rf
 mkdir /ctsms
-wget --no-verbose https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/dbtool.sh -O /ctsms/dbtool.sh
+wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/dbtool.sh -O /ctsms/dbtool.sh
 chown ctsms:ctsms /ctsms/dbtool.sh
 chmod 755 /ctsms/dbtool.sh
-wget --no-verbose https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/clearcache.sh -O /ctsms/clearcache.sh
+wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/clearcache.sh -O /ctsms/clearcache.sh
 chown ctsms:ctsms /ctsms/clearcache.sh
 chmod 755 /ctsms/clearcache.sh
 if [ -n "$CONFIG_FROM_TAR" ]; then
@@ -289,15 +308,15 @@ if [ -f /etc/default/tomcat10 ]; then
 else
   sed -r -i "s/^JAVA_OPTS.+/JAVA_OPTS=\"-server -Djava.awt.headless=true --add-opens=java.base\/java.lang=ALL-UNNAMED --add-opens=java.base\/java.util=ALL-UNNAMED --add-opens=java.sql\/java.sql=ALL-UNNAMED -XX:-UseBASE64Intrinsics -Xms$XMS -Xmx$XMX -Xss$XSS -XX:+UseParallelGC -XX:MaxGCPauseMillis=1500 -XX:GCTimeRatio=9 -XX:ReservedCodeCacheSize=$PERM\"/" /etc/default/tomcat9
 fi
-wget --no-verbose --no-check-certificate --content-disposition https://codeload.github.com/phoenixctms/master-data/tar.gz/$TAG -O /ctsms/master-data.tar.gz
+wget -4 --no-verbose --no-check-certificate --content-disposition https://codeload.github.com/phoenixctms/master-data/tar.gz/$TAG -O /ctsms/master-data.tar.gz
 mkdir /ctsms/master_data
 tar -zxvf /ctsms/master-data.tar.gz -C /ctsms/master_data --strip-components 1
 rm /ctsms/master-data.tar.gz -f
 chown ctsms:ctsms /ctsms -R
 chmod 775 /ctsms
-wget --no-verbose https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/update -O /ctsms/update
+wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/update -O /ctsms/update
 chmod 755 /ctsms/update
-wget --no-verbose https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/setup-config-deploy-key.sh -O /ctsms/setup-config-deploy-key.sh
+wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/setup-config-deploy-key.sh -O /ctsms/setup-config-deploy-key.sh
 chmod 755 /ctsms/setup-config-deploy-key.sh
 rm /ctsms/external_files/ -rf
 mv /tmp/external_files /ctsms/
@@ -306,7 +325,7 @@ mv /tmp/external_files /ctsms/
 mkdir /ctsms/build
 cd /ctsms/build
 # github.com does not answer from this network. codeload is on the same network as raw.githubusercontent.com.
-wget --no-verbose --no-check-certificate --content-disposition https://codeload.github.com/phoenixctms/ctsms/tar.gz/$TAG -O /ctsms/build/ctsms.tar.gz
+wget -4 --no-verbose --no-check-certificate --content-disposition https://codeload.github.com/phoenixctms/ctsms/tar.gz/$TAG -O /ctsms/build/ctsms.tar.gz
 mkdir -p /ctsms/build/ctsms
 tar -xzf /ctsms/build/ctsms.tar.gz -C /ctsms/build/ctsms --strip-components 1
 rm -f /ctsms/build/ctsms.tar.gz
@@ -372,7 +391,7 @@ else
 fi
 
 ###update bulk-processor
-wget --no-verbose --no-check-certificate --content-disposition https://codeload.github.com/phoenixctms/bulk-processor/tar.gz/$TAG -O /ctsms/bulk-processor.tar.gz
+wget -4 --no-verbose --no-check-certificate --content-disposition https://codeload.github.com/phoenixctms/bulk-processor/tar.gz/$TAG -O /ctsms/bulk-processor.tar.gz
 mkdir -p /ctsms/bulk_processor
 tar -zxvf /ctsms/bulk-processor.tar.gz -C /ctsms/bulk_processor --strip-components 1
 perl /ctsms/bulk_processor/CTSMS/BulkProcessor/Projects/WebApps/minify.pl --folder=/ctsms/bulk_processor/CTSMS/BulkProcessor/Projects/WebApps/Signup
@@ -381,16 +400,16 @@ chown ctsms:ctsms /ctsms/bulk_processor -R
 chmod 755 /ctsms/bulk_processor -R
 chmod 777 /ctsms/bulk_processor/output -R
 rm /ctsms/bulk-processor.tar.gz -f
-wget --no-verbose https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/ecrfdataexport.sh -O /ctsms/ecrfdataexport.sh
+wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/ecrfdataexport.sh -O /ctsms/ecrfdataexport.sh
 chown ctsms:ctsms /ctsms/ecrfdataexport.sh
 chmod 755 /ctsms/ecrfdataexport.sh
-wget --no-verbose https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/ecrfdataimport.sh -O /ctsms/ecrfdataimport.sh
+wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/ecrfdataimport.sh -O /ctsms/ecrfdataimport.sh
 chown ctsms:ctsms /ctsms/ecrfdataimport.sh
 chmod 755 /ctsms/ecrfdataimport.sh
-wget --no-verbose https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/inquirydataexport.sh -O /ctsms/inquirydataexport.sh
+wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/inquirydataexport.sh -O /ctsms/inquirydataexport.sh
 chown ctsms:ctsms /ctsms/inquirydataexport.sh
 chmod 755 /ctsms/inquirydataexport.sh
-wget --no-verbose https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/inquirydataimport.sh -O /ctsms/inquirydataimport.sh
+wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/inquirydataimport.sh -O /ctsms/inquirydataimport.sh
 chown ctsms:ctsms /ctsms/inquirydataimport.sh
 chmod 755 /ctsms/inquirydataimport.sh
 
