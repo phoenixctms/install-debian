@@ -31,8 +31,20 @@ die() {
   exit 1
 }
 
+# One-level branch or tag name. Git allows "+", and forbids spaces, ~^:?*[, .., @{, and a trailing dot or .lock.
+valid_git_ref() {
+  local ref="$1" part
+  [[ "$ref" =~ ^[A-Za-z0-9._/+-]+$ ]] || return 1
+  [[ "$ref" == /* || "$ref" == */ || "$ref" == *//* || "$ref" == *..* || "$ref" == *@\{* || "$ref" == *. || "$ref" == *.lock ]] && return 1
+  local IFS=/
+  for part in $ref; do
+    [[ -z "$part" || "$part" == .* || "$part" == *.lock ]] && return 1
+  done
+  return 0
+}
+
 urlencode_ref() {
-  printf '%s' "$1" | sed 's|/|%2F|g'
+  printf '%s' "$1" | sed -e 's|%|%25|g' -e 's|+|%2B|g' -e 's|/|%2F|g'
 }
 
 # Last HTTP status from a GitHub API GET, or 000 if the request did not complete.
@@ -149,7 +161,7 @@ require_config_repo_ssh() {
 }
 
 require_upgrade_sources() {
-  if [[ ! "$TAG" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+  if ! valid_git_ref "$TAG"; then
     die "Branch or tag '${TAG}' is not a valid git ref."
   fi
   if [ -n "$CONFIG_REPO" ] && [[ ! "$CONFIG_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
@@ -181,7 +193,7 @@ if [ -n "$CONFIG_REPO" ] && [ -z "$TOKEN" ]; then
   if [ ! -f "$KEY" ]; then
     die "CONFIG_REPO is set without TOKEN, but deploy key not found: ${KEY}. Run /ctsms/setup-config-deploy-key.sh (as your normal user; it will sudo) and add the public key as a read-only GitHub deploy key, or pass a TOKEN for PAT mode."
   fi
-  if ! command -v git >/dev/null 2>&1; then
+  if ! command -v git >/dev/null 2>&1 || ! command -v ssh >/dev/null 2>&1; then
     apt-get -q -y -o=Dpkg::Use-Pty=0 install git openssh-client
   fi
   require_config_repo_ssh "$KEY"
