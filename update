@@ -41,8 +41,20 @@ die() {
   exit 1
 }
 
+# One-level branch or tag name. Git allows "+", and forbids spaces, ~^:?*[, .., @{, and a trailing dot or .lock.
+valid_git_ref() {
+  local ref="$1" part
+  [[ "$ref" =~ ^[A-Za-z0-9._/+-]+$ ]] || return 1
+  [[ "$ref" == /* || "$ref" == */ || "$ref" == *//* || "$ref" == *..* || "$ref" == *@\{* || "$ref" == *. || "$ref" == *.lock ]] && return 1
+  local IFS=/
+  for part in $ref; do
+    [[ -z "$part" || "$part" == .* || "$part" == *.lock ]] && return 1
+  done
+  return 0
+}
+
 urlencode_ref() {
-  printf '%s' "$1" | sed 's|/|%2F|g'
+  printf '%s' "$1" | sed -e 's|%|%25|g' -e 's|+|%2B|g' -e 's|/|%2F|g'
 }
 
 # Last HTTP status from a GitHub API GET, or 000 if the request did not complete.
@@ -103,13 +115,14 @@ require_github_ref() {
   accept_github_code "$ref_code" "branch or tag '${ref}' in ${place}" "Branch or tag '${ref}' was not found in ${place}."
 }
 
-if [[ ! "$TAG" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+if ! valid_git_ref "$TAG"; then
   die "Branch or tag '${TAG}' is not a valid git ref."
 fi
+TAG_URL=$(urlencode_ref "$TAG")
 echo "Verifying branch or tag '${TAG}' in phoenixctms/install-debian ..." | tee -a "$LOG"
 require_github_ref "phoenixctms/install-debian" "$TAG"
 
-if ! wget -q -O ~/upgrade.sh "https://raw.githubusercontent.com/phoenixctms/install-debian/${TAG}/upgrade.sh"; then
+if ! wget -q -O ~/upgrade.sh "https://raw.githubusercontent.com/phoenixctms/install-debian/${TAG_URL}/upgrade.sh"; then
   rm -f ~/upgrade.sh
   die "Could not download upgrade.sh for branch or tag '${TAG}' from phoenixctms/install-debian."
 fi
