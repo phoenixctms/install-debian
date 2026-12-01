@@ -47,16 +47,11 @@ urlencode_ref() {
   printf '%s' "$1" | sed -e 's|%|%25|g' -e 's|+|%2B|g' -e 's|/|%2F|g'
 }
 
-# Last HTTP status from a GitHub API GET, or 000 if the request did not complete.
-github_api_status() {
+# HTTP status from github.com, without following redirects. 000 if the request did not complete.
+github_web_status() {
   local url="$1"
-  local token="${2:-}"
   local err code
-  if [ -n "$token" ]; then
-    err=$(wget --timeout=30 --tries=1 --server-response --output-document=/dev/null --header "Authorization: token ${token}" "$url" 2>&1 || true)
-  else
-    err=$(wget --timeout=30 --tries=1 --server-response --output-document=/dev/null "$url" 2>&1 || true)
-  fi
+  err=$(wget --timeout=20 --tries=1 --max-redirect=0 --server-response --output-document=/dev/null "$url" 2>&1 || true)
   code=$(printf '%s\n' "$err" | sed -n 's/.*HTTP\/[0-9.][0-9.]* \([0-9][0-9][0-9]\).*/\1/p' | tail -n 1)
   if [ -z "$code" ]; then
     printf '000'
@@ -65,16 +60,49 @@ github_api_status() {
   fi
 }
 
-# $1 status, $2 what was checked, $3 message when GitHub reports that object missing (404 or 422)
+# $1 status, $2 what was checked, $3 message when GitHub reports that object missing
 accept_github_code() {
   case "$1" in
     200) ;;
-    404|422) die "$3" ;;
-    401) die "GitHub rejected the token while checking ${2}." ;;
-    403) die "GitHub refused access while checking ${2} (HTTP 403). This is often an API rate limit, not proof that it is missing." ;;
-    000) die "Could not reach api.github.com to verify ${2}." ;;
+    404) die "$3" ;;
+    000) die "Could not reach github.com to verify ${2}." ;;
     *) die "GitHub returned HTTP ${1} while checking ${2}." ;;
   esac
+}
+
+# Private repos are read with git over https://github.com, using the token. api.github.com is not reachable from every site.
+require_github_ref_token() {
+  local repo="$1"
+  local ref="$2"
+  local token="$3"
+  local place="$4"
+  local remote out err detail
+  if ! command -v git >/dev/null 2>&1; then
+    apt-get -q -y -o=Dpkg::Use-Pty=0 install git
+  fi
+  remote="https://x-access-token:${token}@github.com/${repo}.git"
+  out=$(mktemp)
+  err=$(mktemp)
+  if ! GIT_TERMINAL_PROMPT=0 git -c credential.helper= ls-remote "$remote" "refs/heads/${ref}" "refs/tags/${ref}" >"$out" 2>"$err"; then
+    detail=$(tr '\n' ' ' < "$err")
+    detail=${detail//"$token"/***}
+    rm -f "$out" "$err"
+    if printf '%s' "$detail" | grep -qi "Repository not found"; then
+      die "Config repo '${repo}' was not found, or the token cannot read it."
+    fi
+    if printf '%s' "$detail" | grep -qi "Authentication failed\|Invalid username or token\|could not read Username"; then
+      die "GitHub rejected the token while checking ${place}."
+    fi
+    if printf '%s' "$detail" | grep -qi "Could not resolve\|Failed to connect\|Connection timed out\|Network is unreachable\|unable to access"; then
+      die "Could not reach github.com to verify ${place}."
+    fi
+    die "Could not read ${place} from GitHub. ${detail}"
+  fi
+  if [ ! -s "$out" ]; then
+    rm -f "$out" "$err"
+    die "Branch or tag '${ref}' was not found in ${place}."
+  fi
+  rm -f "$out" "$err"
 }
 
 # $1 owner/repo, $2 ref, $3 token (optional), $4 role phrase such as "config repo" (optional)
@@ -83,46 +111,46 @@ require_github_ref() {
   local ref="$2"
   local token="${3:-}"
   local role="${4:-}"
-  local ref_esc repo_code ref_code place missing_repo
-  ref_esc=$(urlencode_ref "$ref")
+  local place repo_code ref_code missing_repo
   if [ -n "$role" ]; then
     place="${role} '${repo}'"
   else
     place="'${repo}'"
   fi
-  repo_code=$(github_api_status "https://api.github.com/repos/${repo}" "$token")
+  if [ -n "$token" ]; then
+    require_github_ref_token "$repo" "$ref" "$token" "$place"
+    return
+  fi
+  repo_code=$(github_web_status "https://github.com/${repo}")
   if [ "$repo_code" != "200" ]; then
-    if [ -n "$token" ]; then
-      missing_repo="Config repo '${repo}' was not found, or the token cannot read it."
-    elif [ "$role" = "config repo" ]; then
+    if [ "$role" = "config repo" ]; then
       missing_repo="Config repo '${repo}' was not found on GitHub."
     else
       missing_repo="Repository '${repo}' was not found on GitHub."
     fi
     accept_github_code "$repo_code" "$place" "$missing_repo"
   fi
-  ref_code=$(github_api_status "https://api.github.com/repos/${repo}/commits/${ref_esc}" "$token")
+  ref_code=$(github_web_status "https://github.com/${repo}/tree/${ref}")
   accept_github_code "$ref_code" "branch or tag '${ref}' in ${place}" "Branch or tag '${ref}' was not found in ${place}."
 }
 
 # Non-master installs run: git checkout tags/$TAG
 require_ctsms_ref() {
-  local ref_esc code commit_code
+  local code tree_code
   if [ "$TAG" = "master" ]; then
     require_github_ref "phoenixctms/ctsms" "master"
     return
   fi
-  ref_esc=$(urlencode_ref "$TAG")
-  code=$(github_api_status "https://api.github.com/repos/phoenixctms/ctsms/git/ref/tags/${ref_esc}")
+  code=$(github_web_status "https://github.com/phoenixctms/ctsms/releases/tag/${TAG}")
   case "$code" in
     200) ;;
     404)
-      commit_code=$(github_api_status "https://api.github.com/repos/phoenixctms/ctsms/commits/${ref_esc}")
-      if [ "$commit_code" = "200" ]; then
+      tree_code=$(github_web_status "https://github.com/phoenixctms/ctsms/tree/${TAG}")
+      if [ "$tree_code" = "200" ]; then
         die "Tag '${TAG}' was not found in phoenixctms/ctsms. '${TAG}' exists there, but a non-master install checks out tags/${TAG}, not a branch."
       fi
-      if [ "$commit_code" != "404" ] && [ "$commit_code" != "422" ]; then
-        accept_github_code "$commit_code" "tag '${TAG}' in phoenixctms/ctsms" "Tag '${TAG}' was not found in phoenixctms/ctsms."
+      if [ "$tree_code" != "404" ]; then
+        accept_github_code "$tree_code" "tag '${TAG}' in phoenixctms/ctsms" "Tag '${TAG}' was not found in phoenixctms/ctsms."
       fi
       die "Tag '${TAG}' was not found in phoenixctms/ctsms."
       ;;
@@ -248,7 +276,7 @@ sed -r -i "s/-Xms[^ ]+/-Xms$XMS/" /ctsms/dbtool.sh
 sed -r -i "s/-Xmx[^ ]+/-Xmx$XMX/" /ctsms/dbtool.sh
 sed -r -i "s/-Xss[^ ]+/-Xss$XSS/" /ctsms/dbtool.sh
 sed -r -i "s/-XX:ReservedCodeCacheSize=[^ ]+/-XX:ReservedCodeCacheSize=$PERM/" /ctsms/dbtool.sh
-wget --no-verbose https://api.github.com/repos/phoenixctms/master-data/tarball/$TAG -O /ctsms/master-data.tar.gz
+wget --no-verbose --no-check-certificate --content-disposition https://github.com/phoenixctms/master-data/archive/$TAG.tar.gz -O /ctsms/master-data.tar.gz
 rm /ctsms/master_data -rf
 mkdir /ctsms/master_data
 tar -zxvf /ctsms/master-data.tar.gz -C /ctsms/master_data --strip-components 1
