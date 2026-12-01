@@ -59,19 +59,33 @@ urlencode_ref() {
 
 # HTTP status. 000 if the request did not complete.
 # This host can reach raw.githubusercontent.com. github.com does not answer.
+# wget's exit status is authoritative: a quiet wgetrc, or a progress line split by
+# terminal control sequences, can omit the "200" this used to scrape.
+HTTP_STATUS_DETAIL=
 http_status() {
   local url="$1"
-  local err code
-  err=$(wget --timeout=30 --tries=2 --server-response --output-document=/dev/null "$url" 2>&1 || true)
+  local err parsed code status=0
+  err=$(wget -4 -v --timeout=30 --tries=2 --no-check-certificate --server-response --output-document=/dev/null "$url" 2>&1) || status=$?
   err=$(printf '%s\n' "$err" | tr -d '\r')
-  code=$(printf '%s\n' "$err" | sed -n 's/.*HTTP\/[0-9.][0-9.]*[[:space:]]\([0-9][0-9][0-9]\).*/\1/p' | tail -n 1)
-  if [ -z "$code" ]; then
-    code=$(printf '%s\n' "$err" | sed -n 's/.*awaiting response\.\.\.[[:space:]]*\([0-9][0-9][0-9]\).*/\1/p' | tail -n 1)
+  parsed=$(printf '%s\n' "$err" | sed -n 's/.*HTTP\/[0-9.][0-9.]*[[:space:]]*\([0-9][0-9][0-9]\).*/\1/p' | tail -n 1)
+  if [ -z "$parsed" ]; then
+    parsed=$(printf '%s\n' "$err" | sed -n 's/.*awaiting response\.\.\.[[:space:]]*\([0-9][0-9][0-9]\).*/\1/p' | tail -n 1)
   fi
-  if [ -z "$code" ]; then
-    printf '000'
+  if [ "$status" -eq 0 ]; then
+    code=200
+  elif [ -n "$parsed" ]; then
+    code=$parsed
+  elif [ "$status" -eq 8 ]; then
+    code=404
   else
-    printf '%s' "$code"
+    code=000
+  fi
+  HTTP_CODE=$code
+  if [ "$code" = "000" ]; then
+    HTTP_STATUS_DETAIL=$(printf '%s\n' "$err" | tr '\n' ' ' | sed 's/[[:cntrl:]]//g; s/[[:space:]]\+/ /g; s/^ //; s/ $//')
+    HTTP_STATUS_DETAIL=${HTTP_STATUS_DETAIL:0:400}
+  else
+    HTTP_STATUS_DETAIL=
   fi
 }
 
@@ -80,7 +94,7 @@ accept_http_code() {
   case "$1" in
     200) ;;
     404) die "$3" ;;
-    000) die "Could not reach raw.githubusercontent.com to verify ${2}." ;;
+    000) die "Could not reach raw.githubusercontent.com to verify ${2}.${HTTP_STATUS_DETAIL:+ $HTTP_STATUS_DETAIL}" ;;
     *) die "GitHub returned HTTP ${1} while checking ${2}." ;;
   esac
 }
@@ -91,12 +105,14 @@ require_github_ref() {
   local ref="$2"
   local place ref_code master_code
   place="'${repo}'"
-  ref_code=$(http_status "https://raw.githubusercontent.com/${repo}/${ref}/upgrade.sh")
+  http_status "https://raw.githubusercontent.com/${repo}/${ref}/upgrade.sh"
+  ref_code=$HTTP_CODE
   if [ "$ref_code" = "200" ]; then
     return
   fi
   if [ "$ref_code" = "404" ] && [ "$ref" != "master" ]; then
-    master_code=$(http_status "https://raw.githubusercontent.com/${repo}/master/upgrade.sh")
+    http_status "https://raw.githubusercontent.com/${repo}/master/upgrade.sh"
+    master_code=$HTTP_CODE
     if [ "$master_code" = "200" ]; then
       die "Branch or tag '${ref}' was not found in ${place}."
     fi
@@ -114,7 +130,7 @@ TAG_URL=$(urlencode_ref "$TAG")
 echo "Verifying branch or tag '${TAG}' in phoenixctms/install-debian ..." | tee -a "$LOG"
 require_github_ref "phoenixctms/install-debian" "$TAG"
 
-if ! wget -q -O ~/upgrade.sh "https://raw.githubusercontent.com/phoenixctms/install-debian/${TAG_URL}/upgrade.sh"; then
+if ! wget -4 -q --no-check-certificate -O ~/upgrade.sh "https://raw.githubusercontent.com/phoenixctms/install-debian/${TAG_URL}/upgrade.sh"; then
   rm -f ~/upgrade.sh
   die "Could not download upgrade.sh for branch or tag '${TAG}' from phoenixctms/install-debian."
 fi
