@@ -57,12 +57,17 @@ urlencode_ref() {
   printf '%s' "$1" | sed -e 's|%|%25|g' -e 's|+|%2B|g' -e 's|/|%2F|g'
 }
 
-# HTTP status from github.com, without following redirects. 000 if the request did not complete.
-github_web_status() {
+# HTTP status. 000 if the request did not complete.
+# This host can reach raw.githubusercontent.com. github.com does not answer.
+http_status() {
   local url="$1"
   local err code
-  err=$(wget --timeout=20 --tries=1 --max-redirect=0 --server-response --output-document=/dev/null "$url" 2>&1 || true)
-  code=$(printf '%s\n' "$err" | sed -n 's/.*HTTP\/[0-9.][0-9.]* \([0-9][0-9][0-9]\).*/\1/p' | tail -n 1)
+  err=$(wget --timeout=30 --tries=2 --server-response --output-document=/dev/null "$url" 2>&1 || true)
+  err=$(printf '%s\n' "$err" | tr -d '\r')
+  code=$(printf '%s\n' "$err" | sed -n 's/.*HTTP\/[0-9.][0-9.]*[[:space:]]\([0-9][0-9][0-9]\).*/\1/p' | tail -n 1)
+  if [ -z "$code" ]; then
+    code=$(printf '%s\n' "$err" | sed -n 's/.*awaiting response\.\.\.[[:space:]]*\([0-9][0-9][0-9]\).*/\1/p' | tail -n 1)
+  fi
   if [ -z "$code" ]; then
     printf '000'
   else
@@ -70,28 +75,36 @@ github_web_status() {
   fi
 }
 
-# $1 status, $2 what was checked, $3 message when GitHub reports that object missing
-accept_github_code() {
+# $1 status, $2 what was checked, $3 message when the object is missing
+accept_http_code() {
   case "$1" in
     200) ;;
     404) die "$3" ;;
-    000) die "Could not reach github.com to verify ${2}." ;;
+    000) die "Could not reach raw.githubusercontent.com to verify ${2}." ;;
     *) die "GitHub returned HTTP ${1} while checking ${2}." ;;
   esac
 }
 
-# $1 owner/repo, $2 ref. Public repos only; checked on github.com, which the upgrade can already reach.
+# $1 owner/repo, $2 ref. Public repos only.
 require_github_ref() {
   local repo="$1"
   local ref="$2"
-  local place repo_code ref_code
+  local place ref_code master_code
   place="'${repo}'"
-  repo_code=$(github_web_status "https://github.com/${repo}")
-  if [ "$repo_code" != "200" ]; then
-    accept_github_code "$repo_code" "$place" "Repository '${repo}' was not found on GitHub."
+  ref_code=$(http_status "https://raw.githubusercontent.com/${repo}/${ref}/upgrade.sh")
+  if [ "$ref_code" = "200" ]; then
+    return
   fi
-  ref_code=$(github_web_status "https://github.com/${repo}/tree/${ref}")
-  accept_github_code "$ref_code" "branch or tag '${ref}' in ${place}" "Branch or tag '${ref}' was not found in ${place}."
+  if [ "$ref_code" = "404" ] && [ "$ref" != "master" ]; then
+    master_code=$(http_status "https://raw.githubusercontent.com/${repo}/master/upgrade.sh")
+    if [ "$master_code" = "200" ]; then
+      die "Branch or tag '${ref}' was not found in ${place}."
+    fi
+  fi
+  if [ "$ref_code" = "404" ]; then
+    die "Repository '${repo}' was not found on GitHub."
+  fi
+  accept_http_code "$ref_code" "$place" "Repository '${repo}' was not found on GitHub."
 }
 
 if ! valid_git_ref "$TAG"; then

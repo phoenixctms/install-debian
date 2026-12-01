@@ -47,12 +47,22 @@ urlencode_ref() {
   printf '%s' "$1" | sed -e 's|%|%25|g' -e 's|+|%2B|g' -e 's|/|%2F|g'
 }
 
-# HTTP status from github.com, without following redirects. 000 if the request did not complete.
-github_web_status() {
+# HTTP status from a URL this host can reach. 000 if the request did not complete.
+# raw.githubusercontent.com answers here; github.com and api.github.com do not.
+http_status() {
   local url="$1"
+  local token="${2:-}"
   local err code
-  err=$(wget --timeout=20 --tries=1 --max-redirect=0 --server-response --output-document=/dev/null "$url" 2>&1 || true)
-  code=$(printf '%s\n' "$err" | sed -n 's/.*HTTP\/[0-9.][0-9.]* \([0-9][0-9][0-9]\).*/\1/p' | tail -n 1)
+  if [ -n "$token" ]; then
+    err=$(wget --timeout=30 --tries=2 --server-response --output-document=/dev/null --header "Authorization: token ${token}" "$url" 2>&1 || true)
+  else
+    err=$(wget --timeout=30 --tries=2 --server-response --output-document=/dev/null "$url" 2>&1 || true)
+  fi
+  err=$(printf '%s\n' "$err" | tr -d '\r')
+  code=$(printf '%s\n' "$err" | sed -n 's/.*HTTP\/[0-9.][0-9.]*[[:space:]]\([0-9][0-9][0-9]\).*/\1/p' | tail -n 1)
+  if [ -z "$code" ]; then
+    code=$(printf '%s\n' "$err" | sed -n 's/.*awaiting response\.\.\.[[:space:]]*\([0-9][0-9][0-9]\).*/\1/p' | tail -n 1)
+  fi
   if [ -z "$code" ]; then
     printf '000'
   else
@@ -60,49 +70,24 @@ github_web_status() {
   fi
 }
 
-# $1 status, $2 what was checked, $3 message when GitHub reports that object missing
-accept_github_code() {
+# $1 status, $2 what was checked, $3 message when the object is missing
+accept_http_code() {
   case "$1" in
     200) ;;
     404) die "$3" ;;
-    000) die "Could not reach github.com to verify ${2}." ;;
+    401) die "GitHub rejected the token while checking ${2}." ;;
+    000) die "Could not reach raw.githubusercontent.com to verify ${2}." ;;
     *) die "GitHub returned HTTP ${1} while checking ${2}." ;;
   esac
 }
 
-# Private repos are read with git over https://github.com, using the token. api.github.com is not reachable from every site.
-require_github_ref_token() {
-  local repo="$1"
-  local ref="$2"
-  local token="$3"
-  local place="$4"
-  local remote out err detail
-  if ! command -v git >/dev/null 2>&1; then
-    apt-get -q -y -o=Dpkg::Use-Pty=0 install git
-  fi
-  remote="https://x-access-token:${token}@github.com/${repo}.git"
-  out=$(mktemp)
-  err=$(mktemp)
-  if ! GIT_TERMINAL_PROMPT=0 git -c credential.helper= ls-remote "$remote" "refs/heads/${ref}" "refs/tags/${ref}" >"$out" 2>"$err"; then
-    detail=$(tr '\n' ' ' < "$err")
-    detail=${detail//"$token"/***}
-    rm -f "$out" "$err"
-    if printf '%s' "$detail" | grep -qi "Repository not found"; then
-      die "Config repo '${repo}' was not found, or the token cannot read it."
-    fi
-    if printf '%s' "$detail" | grep -qi "Authentication failed\|Invalid username or token\|could not read Username"; then
-      die "GitHub rejected the token while checking ${place}."
-    fi
-    if printf '%s' "$detail" | grep -qi "Could not resolve\|Failed to connect\|Connection timed out\|Network is unreachable\|unable to access"; then
-      die "Could not reach github.com to verify ${place}."
-    fi
-    die "Could not read ${place} from GitHub. ${detail}"
-  fi
-  if [ ! -s "$out" ]; then
-    rm -f "$out" "$err"
-    die "Branch or tag '${ref}' was not found in ${place}."
-  fi
-  rm -f "$out" "$err"
+# A file that is present on every branch and tag we ship for that repo.
+sentinel_file() {
+  case "$1" in
+    phoenixctms/install-debian) printf '%s' upgrade.sh ;;
+    phoenixctms/ctsms) printf '%s' pom.xml ;;
+    *) printf '%s' README.md ;;
+  esac
 }
 
 # $1 owner/repo, $2 ref, $3 token (optional), $4 role phrase such as "config repo" (optional)
@@ -111,50 +96,64 @@ require_github_ref() {
   local ref="$2"
   local token="${3:-}"
   local role="${4:-}"
-  local place repo_code ref_code missing_repo
+  local place file ref_code master_code missing_repo
   if [ -n "$role" ]; then
     place="${role} '${repo}'"
   else
     place="'${repo}'"
   fi
-  if [ -n "$token" ]; then
-    require_github_ref_token "$repo" "$ref" "$token" "$place"
+  file=$(sentinel_file "$repo")
+  ref_code=$(http_status "https://raw.githubusercontent.com/${repo}/${ref}/${file}" "$token")
+  if [ "$ref_code" = "200" ]; then
     return
   fi
-  repo_code=$(github_web_status "https://github.com/${repo}")
-  if [ "$repo_code" != "200" ]; then
-    if [ "$role" = "config repo" ]; then
-      missing_repo="Config repo '${repo}' was not found on GitHub."
-    else
-      missing_repo="Repository '${repo}' was not found on GitHub."
+  if [ "$ref_code" = "404" ] && [ "$ref" != "master" ]; then
+    master_code=$(http_status "https://raw.githubusercontent.com/${repo}/master/${file}" "$token")
+    if [ "$master_code" = "200" ]; then
+      die "Branch or tag '${ref}' was not found in ${place}."
     fi
-    accept_github_code "$repo_code" "$place" "$missing_repo"
+    if [ "$master_code" != "404" ]; then
+      accept_http_code "$master_code" "$place" "Branch or tag '${ref}' was not found in ${place}."
+    fi
   fi
-  ref_code=$(github_web_status "https://github.com/${repo}/tree/${ref}")
-  accept_github_code "$ref_code" "branch or tag '${ref}' in ${place}" "Branch or tag '${ref}' was not found in ${place}."
+  if [ -n "$token" ]; then
+    missing_repo="Config repo '${repo}' was not found, or the token cannot read it."
+  elif [ "$role" = "config repo" ]; then
+    missing_repo="Config repo '${repo}' was not found on GitHub."
+  else
+    missing_repo="Repository '${repo}' was not found on GitHub."
+  fi
+  if [ "$ref_code" = "404" ]; then
+    die "$missing_repo"
+  fi
+  accept_http_code "$ref_code" "$place" "$missing_repo"
 }
 
-# Non-master upgrades run: git checkout tags/$TAG
+# Non-master upgrades unpack refs/tags/$TAG. codeload.github.com is the same network as raw.githubusercontent.com.
 require_ctsms_ref() {
   local code tree_code
   if [ "$TAG" = "master" ]; then
     require_github_ref "phoenixctms/ctsms" "master"
     return
   fi
-  code=$(github_web_status "https://github.com/phoenixctms/ctsms/releases/tag/${TAG}")
+  code=$(http_status "https://codeload.github.com/phoenixctms/ctsms/tar.gz/refs/tags/${TAG}")
   case "$code" in
     200) ;;
     404)
-      tree_code=$(github_web_status "https://github.com/phoenixctms/ctsms/tree/${TAG}")
+      tree_code=$(http_status "https://raw.githubusercontent.com/phoenixctms/ctsms/${TAG}/pom.xml")
       if [ "$tree_code" = "200" ]; then
         die "Tag '${TAG}' was not found in phoenixctms/ctsms. '${TAG}' exists there, but a non-master upgrade checks out tags/${TAG}, not a branch."
       fi
       if [ "$tree_code" != "404" ]; then
-        accept_github_code "$tree_code" "tag '${TAG}' in phoenixctms/ctsms" "Tag '${TAG}' was not found in phoenixctms/ctsms."
+        accept_http_code "$tree_code" "tag '${TAG}' in phoenixctms/ctsms" "Tag '${TAG}' was not found in phoenixctms/ctsms."
       fi
       die "Tag '${TAG}' was not found in phoenixctms/ctsms."
       ;;
-    *) accept_github_code "$code" "tag '${TAG}' in phoenixctms/ctsms" "Tag '${TAG}' was not found in phoenixctms/ctsms." ;;
+    000)
+      # codeload did not answer; raw.githubusercontent.com is enough to know the ref exists.
+      require_github_ref "phoenixctms/ctsms" "$TAG"
+      ;;
+    *) accept_http_code "$code" "tag '${TAG}' in phoenixctms/ctsms" "Tag '${TAG}' was not found in phoenixctms/ctsms." ;;
   esac
 }
 
@@ -215,10 +214,10 @@ CONFIG_FROM_TAR=
 CONFIG_FROM_DIR=
 CONFIG_TMP_DIR=
 if [ -z "$CONFIG_REPO" ]; then
-  wget --no-verbose --no-check-certificate --content-disposition https://github.com/phoenixctms/config-default/archive/$TAG.tar.gz -O /ctsms/config.tar.gz
+  wget --no-verbose --no-check-certificate --content-disposition https://codeload.github.com/phoenixctms/config-default/tar.gz/$TAG -O /ctsms/config.tar.gz
   CONFIG_FROM_TAR=1
 elif [ -n "$TOKEN" ]; then
-  wget --no-verbose --no-check-certificate --header "Authorization: token $TOKEN" --content-disposition https://github.com/$CONFIG_REPO/archive/$TAG.tar.gz -O /ctsms/config.tar.gz
+  wget --no-verbose --no-check-certificate --header "Authorization: token $TOKEN" --content-disposition https://codeload.github.com/$CONFIG_REPO/tar.gz/$TAG -O /ctsms/config.tar.gz
   CONFIG_FROM_TAR=1
 else
   KEY="${CTSMS_CONFIG_SSH_KEY:-/root/.ssh/ctsms_config_deploy}"
@@ -290,7 +289,7 @@ if [ -f /etc/default/tomcat10 ]; then
 else
   sed -r -i "s/^JAVA_OPTS.+/JAVA_OPTS=\"-server -Djava.awt.headless=true --add-opens=java.base\/java.lang=ALL-UNNAMED --add-opens=java.base\/java.util=ALL-UNNAMED --add-opens=java.sql\/java.sql=ALL-UNNAMED -XX:-UseBASE64Intrinsics -Xms$XMS -Xmx$XMX -Xss$XSS -XX:+UseParallelGC -XX:MaxGCPauseMillis=1500 -XX:GCTimeRatio=9 -XX:ReservedCodeCacheSize=$PERM\"/" /etc/default/tomcat9
 fi
-wget --no-verbose --no-check-certificate --content-disposition https://github.com/phoenixctms/master-data/archive/$TAG.tar.gz -O /ctsms/master-data.tar.gz
+wget --no-verbose --no-check-certificate --content-disposition https://codeload.github.com/phoenixctms/master-data/tar.gz/$TAG -O /ctsms/master-data.tar.gz
 mkdir /ctsms/master_data
 tar -zxvf /ctsms/master-data.tar.gz -C /ctsms/master_data --strip-components 1
 rm /ctsms/master-data.tar.gz -f
@@ -306,14 +305,19 @@ mv /tmp/external_files /ctsms/
 ###build phoenix
 mkdir /ctsms/build
 cd /ctsms/build
-git clone https://github.com/phoenixctms/ctsms
+# github.com does not answer from this network. codeload is on the same network as raw.githubusercontent.com.
+wget --no-verbose --no-check-certificate --content-disposition https://codeload.github.com/phoenixctms/ctsms/tar.gz/$TAG -O /ctsms/build/ctsms.tar.gz
+mkdir -p /ctsms/build/ctsms
+tar -xzf /ctsms/build/ctsms.tar.gz -C /ctsms/build/ctsms --strip-components 1
+rm -f /ctsms/build/ctsms.tar.gz
 cd /ctsms/build/ctsms
-if [ "$TAG" != "master" ]; then
-  git checkout tags/$TAG -b $TAG
-fi
 VERSION=$(grep -oP '<application.version>\K[^<]+' /ctsms/build/ctsms/pom.xml)
 [ -z "$VERSION" ] && { echo "ERROR: Could not read version from pom.xml"; exit 1; }
-COMMIT=$(git rev-parse --short HEAD)
+if git rev-parse --short HEAD >/dev/null 2>&1; then
+  COMMIT=$(git rev-parse --short HEAD)
+else
+  COMMIT="$TAG"
+fi
 sed -r -i "s/<application.version>([^<]+)<\/application.version>/<application.version>\1 [$COMMIT]<\/application.version>/" /ctsms/build/ctsms/pom.xml
 if [ -z "$UUID" ] || [ "$UUID" = "test" ]; then
   UUID=$(cat /proc/sys/kernel/random/uuid)
@@ -368,7 +372,7 @@ else
 fi
 
 ###update bulk-processor
-wget --no-verbose --no-check-certificate --content-disposition https://github.com/phoenixctms/bulk-processor/archive/$TAG.tar.gz -O /ctsms/bulk-processor.tar.gz
+wget --no-verbose --no-check-certificate --content-disposition https://codeload.github.com/phoenixctms/bulk-processor/tar.gz/$TAG -O /ctsms/bulk-processor.tar.gz
 mkdir -p /ctsms/bulk_processor
 tar -zxvf /ctsms/bulk-processor.tar.gz -C /ctsms/bulk_processor --strip-components 1
 perl /ctsms/bulk_processor/CTSMS/BulkProcessor/Projects/WebApps/minify.pl --folder=/ctsms/bulk_processor/CTSMS/BulkProcessor/Projects/WebApps/Signup
