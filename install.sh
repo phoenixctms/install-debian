@@ -300,10 +300,11 @@ tar -zxvf /ctsms/master-data.tar.gz -C /ctsms/master_data --strip-components 1
 rm /ctsms/master-data.tar.gz -f
 chown ctsms:ctsms /ctsms -R
 
-###secrets (cron JWTs, passwords): only for ctsms (and tomcat, group), cron/ only for ctsms
-mkdir -p /ctsms/secrets/cron
-chown ctsms:ctsms /ctsms/secrets /ctsms/secrets/cron
-chmod 750 /ctsms/secrets
+###secrets (cron JWTs, passwords): only for ctsms (and tomcat, group), cron/ only for ctsms;
+###signup/ also for the signup web app (apache, in the ctsms group): its files ctsms:ctsms 0640
+mkdir -p /ctsms/secrets/cron /ctsms/secrets/signup
+chown ctsms:ctsms /ctsms/secrets /ctsms/secrets/cron /ctsms/secrets/signup
+chmod 750 /ctsms/secrets /ctsms/secrets/signup
 chmod 700 /ctsms/secrets/cron
 chmod 775 /ctsms
 chmod 775 /ctsms/external_files -R
