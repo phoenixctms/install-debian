@@ -333,10 +333,11 @@ if [ -n "$SECRETS_STAGING" ] && [ -d "$SECRETS_STAGING/secrets" ] && [ ! -L "$SE
   mv "$SECRETS_STAGING/secrets" /ctsms/secrets
   rmdir "$SECRETS_STAGING"
 fi
-###secrets (cron JWTs, passwords): only for ctsms (and tomcat, group), cron/ only for ctsms
-mkdir -p /ctsms/secrets/cron
-chown ctsms:ctsms /ctsms/secrets /ctsms/secrets/cron
-chmod 750 /ctsms/secrets
+###secrets (cron JWTs, passwords): only for ctsms (and tomcat, group), cron/ only for ctsms;
+###signup/ also for the signup web app (apache, in the ctsms group): its files ctsms:ctsms 0640
+mkdir -p /ctsms/secrets/cron /ctsms/secrets/signup
+chown ctsms:ctsms /ctsms/secrets /ctsms/secrets/cron /ctsms/secrets/signup
+chmod 750 /ctsms/secrets /ctsms/secrets/signup
 chmod 700 /ctsms/secrets/cron
 for TOMCAT_DEFAULT in /etc/default/tomcat10 /etc/default/tomcat9; do
   if [ -f "$TOMCAT_DEFAULT" ] && ! grep -q '^CTSMS_SECRETS=' "$TOMCAT_DEFAULT"; then
