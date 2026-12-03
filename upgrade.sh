@@ -270,6 +270,10 @@ if [ -n "$CONFIG_FROM_TAR" ]; then
   mv /ctsms/config.tar.gz /tmp/config.tar.gz
 fi
 mv /ctsms/external_files /tmp/external_files/
+# the secrets are kept like the external files (mv keeps owner and modes):
+if [ -d /ctsms/secrets ]; then
+  mv /ctsms/secrets /tmp/ctsms-secrets
+fi
 POM_FILE="/ctsms/build/ctsms/pom.xml"
 UUID=
 if [ -f "$POM_FILE" ]; then
@@ -320,6 +324,20 @@ wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/ph
 chmod 755 /ctsms/setup-config-deploy-key.sh
 rm /ctsms/external_files/ -rf
 mv /tmp/external_files /ctsms/
+if [ -d /tmp/ctsms-secrets ]; then
+  rm /ctsms/secrets/ -rf
+  mv /tmp/ctsms-secrets /ctsms/secrets
+fi
+###secrets (cron JWTs, passwords): only for ctsms (and tomcat, group), cron/ only for ctsms
+mkdir -p /ctsms/secrets/cron
+chown ctsms:ctsms /ctsms/secrets /ctsms/secrets/cron
+chmod 750 /ctsms/secrets
+chmod 700 /ctsms/secrets/cron
+for TOMCAT_DEFAULT in /etc/default/tomcat10 /etc/default/tomcat9; do
+  if [ -f "$TOMCAT_DEFAULT" ] && ! grep -q '^CTSMS_SECRETS=' "$TOMCAT_DEFAULT"; then
+    echo 'CTSMS_SECRETS=/ctsms/secrets' >>"$TOMCAT_DEFAULT"
+  fi
+done
 
 ###build phoenix
 mkdir /ctsms/build
