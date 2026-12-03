@@ -270,9 +270,12 @@ if [ -n "$CONFIG_FROM_TAR" ]; then
   mv /ctsms/config.tar.gz /tmp/config.tar.gz
 fi
 mv /ctsms/external_files /tmp/external_files/
-# the secrets are kept like the external files (mv keeps owner and modes):
-if [ -d /ctsms/secrets ]; then
-  mv /ctsms/secrets /tmp/ctsms-secrets
+# the secrets are kept like the external files (mv keeps owner and modes), in a private staging directory:
+SECRETS_STAGING=
+if [ -d /ctsms/secrets ] && [ ! -L /ctsms/secrets ]; then
+  SECRETS_STAGING=$(mktemp -d /tmp/ctsms-secrets.XXXXXX)
+  mv /ctsms/secrets "$SECRETS_STAGING/secrets"
+  echo "secrets kept in $SECRETS_STAGING/secrets during the upgrade"
 fi
 POM_FILE="/ctsms/build/ctsms/pom.xml"
 UUID=
@@ -324,9 +327,11 @@ wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/ph
 chmod 755 /ctsms/setup-config-deploy-key.sh
 rm /ctsms/external_files/ -rf
 mv /tmp/external_files /ctsms/
-if [ -d /tmp/ctsms-secrets ]; then
+# only the secrets this upgrade saved:
+if [ -n "$SECRETS_STAGING" ] && [ -d "$SECRETS_STAGING/secrets" ] && [ ! -L "$SECRETS_STAGING/secrets" ]; then
   rm /ctsms/secrets/ -rf
-  mv /tmp/ctsms-secrets /ctsms/secrets
+  mv "$SECRETS_STAGING/secrets" /ctsms/secrets
+  rmdir "$SECRETS_STAGING"
 fi
 ###secrets (cron JWTs, passwords): only for ctsms (and tomcat, group), cron/ only for ctsms
 mkdir -p /ctsms/secrets/cron
@@ -437,6 +442,38 @@ sudo -u ctsms /ctsms/dbtool.sh -ipd /ctsms/master_data/permission_definitions.cs
 sudo -u ctsms /ctsms/dbtool.sh -imifv /ctsms/master_data/mime.types -e ISO-8859-1
 /ctsms/clearcache.sh
 
+###per-site cron files -> secret store and site jobs (ctsms 1.9.1 department module):
+#the per-site cron files ran dbtool with the password of the site's cron user. The cron user's JWT is stored as
+#secret cron/<site> instead, the job dispatcher runs the jobs of all sites with it (global cron lines with -asd cron),
+#and the other per-site lines became site jobs (created by the config's install/sql). A file whose credentials fail
+#is kept (the dispatcher skips a site without secret, so nothing runs twice).
+#the value of a cron command option (-u/-p), also when quoted ("..." or '...'), without running the command:
+cron_option_value() {
+  printf '%s\n' "$2" | awk -v OPT="$1" '{ for (i = 1; i <= NF; i++) if ($i == OPT && i < NF) { v = $(i + 1); q = substr(v, 1, 1); if (q == "\"" || q == "'\''") { while (length(v) < 2 || substr(v, length(v), 1) != q) { if (i + 2 > NF) break; i++; v = v " " $(i + 1) } v = substr(v, 2, length(v) - 2) } print v; exit } }'
+}
+for CRON_FILE in /etc/cron.d/*; do
+  SITE=$(basename "$CRON_FILE")
+  if [ "$SITE" = "ctsms" ] || [ ! -f "$CRON_FILE" ]; then
+    continue
+  fi
+  #no match is no error (set -e):
+  CRON_LINE=$(grep -h -- "/ctsms/dbtool.sh -rdj -u " "$CRON_FILE" | grep -v "^\s*#" | head -n 1 || true)
+  if [ -z "$CRON_LINE" ]; then
+    continue
+  fi
+  CRON_USER=$(cron_option_value -u "$CRON_LINE")
+  CRON_PASSWORD=$(cron_option_value -p "$CRON_LINE")
+  #the password goes in through stdin, not the command line:
+  if printf '%s\n' "$CRON_PASSWORD" | sudo -u ctsms /ctsms/dbtool.sh -cjwt "cron/$SITE" -u "$CRON_USER" >/dev/null 2>&1; then
+    echo "$CRON_FILE: JWT of cron user $CRON_USER stored as secret cron/$SITE, file removed"
+    rm -f "$CRON_FILE"
+  else
+    echo "WARNING: $CRON_FILE: JWT of cron user $CRON_USER could not be stored (wrong password?), file kept - run dbtool -cjwt cron/$SITE -u $CRON_USER and remove it"
+  fi
+done
+CRON_USER=
+CRON_PASSWORD=
+
 ###render workflow state diagram images from db and include them for tooltips
 cd /ctsms/bulk_processor/CTSMS/BulkProcessor/Projects/Render
 ./render.sh
@@ -454,33 +491,6 @@ else
   rm /var/lib/tomcat9/webapps/ROOT/ -rf
   cp /ctsms/build/ctsms/web/target/ctsms-$VERSION.war /var/lib/tomcat9/webapps/ROOT.war
 fi
-
-###per-site cron files -> secret store and site jobs (ctsms 1.9.1 department module):
-#the per-site cron files ran dbtool with the password of the site's cron user. The cron user's JWT is stored as
-#secret cron/<site> instead, the job dispatcher runs the jobs of all sites with it (global cron lines with -asd cron),
-#and the other per-site lines became site jobs (created by the config's install/sql). A file whose credentials fail
-#is kept (the dispatcher skips a site without secret, so nothing runs twice).
-for CRON_FILE in /etc/cron.d/*; do
-  SITE=$(basename "$CRON_FILE")
-  if [ "$SITE" = "ctsms" ] || [ ! -f "$CRON_FILE" ]; then
-    continue
-  fi
-  CRON_LINE=$(grep -h -- "/ctsms/dbtool.sh -rdj -u " "$CRON_FILE" | grep -v "^\s*#" | head -n 1)
-  if [ -z "$CRON_LINE" ]; then
-    continue
-  fi
-  CRON_USER=$(echo "$CRON_LINE" | awk '{for (i = 1; i <= NF; i++) if ($i == "-u") print $(i + 1)}')
-  CRON_PASSWORD=$(echo "$CRON_LINE" | awk '{for (i = 1; i <= NF; i++) if ($i == "-p") print $(i + 1)}')
-  #the password goes in through stdin, not the command line:
-  if printf '%s\n' "$CRON_PASSWORD" | sudo -u ctsms /ctsms/dbtool.sh -cjwt "cron/$SITE" -u "$CRON_USER" >/dev/null 2>&1; then
-    echo "$CRON_FILE: JWT of cron user $CRON_USER stored as secret cron/$SITE, file removed"
-    rm -f "$CRON_FILE"
-  else
-    echo "WARNING: $CRON_FILE: JWT of cron user $CRON_USER could not be stored (wrong password?), file kept - run dbtool -cjwt cron/$SITE -u $CRON_USER and remove it"
-  fi
-done
-CRON_USER=
-CRON_PASSWORD=
 
 ###setup cron
 chmod +rwx /ctsms/install/install_cron.sh
