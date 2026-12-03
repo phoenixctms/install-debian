@@ -468,6 +468,11 @@ for CRON_FILE in /etc/cron.d/*; do
   if printf '%s\n' "$CRON_PASSWORD" | sudo -u ctsms /ctsms/dbtool.sh -cjwt "cron/$SITE" -u "$CRON_USER" >/dev/null 2>&1; then
     echo "$CRON_FILE: JWT of cron user $CRON_USER stored as secret cron/$SITE, file removed"
     rm -f "$CRON_FILE"
+  elif [ -f "/ctsms/secrets/cron/$SITE" ]; then
+    #a secret of the site exists already (e.g. from an earlier upgrade): the job dispatcher runs the site with it, so the file
+    #is disabled (cron ignores file names with a dot), not run beside it:
+    mv -f "$CRON_FILE" "$CRON_FILE.disabled"
+    echo "WARNING: $CRON_FILE: JWT of cron user $CRON_USER could not be stored, the existing secret cron/$SITE is used - file disabled as $CRON_FILE.disabled"
   else
     echo "WARNING: $CRON_FILE: JWT of cron user $CRON_USER could not be stored (wrong password?), file kept - run dbtool -cjwt cron/$SITE -u $CRON_USER and remove it"
   fi
