@@ -299,6 +299,12 @@ mkdir /ctsms/master_data
 tar -zxvf /ctsms/master-data.tar.gz -C /ctsms/master_data --strip-components 1
 rm /ctsms/master-data.tar.gz -f
 chown ctsms:ctsms /ctsms -R
+
+###secrets (cron JWTs, passwords): only for ctsms (and tomcat, group), cron/ only for ctsms
+mkdir -p /ctsms/secrets/cron
+chown ctsms:ctsms /ctsms/secrets /ctsms/secrets/cron
+chmod 750 /ctsms/secrets
+chmod 700 /ctsms/secrets/cron
 chmod 775 /ctsms
 chmod 775 /ctsms/external_files -R
 wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/update -O /ctsms/update
@@ -336,6 +342,7 @@ chmod 775 /var/lib/tomcat10/webapps
 sed -r -i "s/^JAVA_OPTS.+/JAVA_OPTS=\"-server -Djava.awt.headless=true --add-opens=java.base\/java.lang=ALL-UNNAMED --add-opens=java.base\/java.util=ALL-UNNAMED --add-opens=java.sql\/java.sql=ALL-UNNAMED -XX:-UseBASE64Intrinsics -Xms$XMS -Xmx$XMX -Xss$XSS -XX:+UseParallelGC -XX:MaxGCPauseMillis=1500 -XX:GCTimeRatio=9 -XX:ReservedCodeCacheSize=$PERM\"/" /etc/default/tomcat10
 echo 'CTSMS_PROPERTIES=/ctsms/properties' >>/etc/default/tomcat10
 echo 'CTSMS_JAVA=/ctsms/java' >>/etc/default/tomcat10
+echo 'CTSMS_SECRETS=/ctsms/secrets' >>/etc/default/tomcat10
 mkdir /etc/systemd/system/tomcat10.service.d
 chmod 755 /etc/systemd/system/tomcat10.service.d
 wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/tomcat/ctsms.conf -O /etc/systemd/system/tomcat10.service.d/ctsms.conf
