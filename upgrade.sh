@@ -455,6 +455,33 @@ else
   cp /ctsms/build/ctsms/web/target/ctsms-$VERSION.war /var/lib/tomcat9/webapps/ROOT.war
 fi
 
+###per-site cron files -> secret store and site jobs (ctsms 1.9.1 department module):
+#the per-site cron files ran dbtool with the password of the site's cron user. The cron user's JWT is stored as
+#secret cron/<site> instead, the job dispatcher runs the jobs of all sites with it (global cron lines with -asd cron),
+#and the other per-site lines became site jobs (created by the config's install/sql). A file whose credentials fail
+#is kept (the dispatcher skips a site without secret, so nothing runs twice).
+for CRON_FILE in /etc/cron.d/*; do
+  SITE=$(basename "$CRON_FILE")
+  if [ "$SITE" = "ctsms" ] || [ ! -f "$CRON_FILE" ]; then
+    continue
+  fi
+  CRON_LINE=$(grep -h -- "/ctsms/dbtool.sh -rdj -u " "$CRON_FILE" | grep -v "^\s*#" | head -n 1)
+  if [ -z "$CRON_LINE" ]; then
+    continue
+  fi
+  CRON_USER=$(echo "$CRON_LINE" | awk '{for (i = 1; i <= NF; i++) if ($i == "-u") print $(i + 1)}')
+  CRON_PASSWORD=$(echo "$CRON_LINE" | awk '{for (i = 1; i <= NF; i++) if ($i == "-p") print $(i + 1)}')
+  #the password goes in through stdin, not the command line:
+  if printf '%s\n' "$CRON_PASSWORD" | sudo -u ctsms /ctsms/dbtool.sh -cjwt "cron/$SITE" -u "$CRON_USER" >/dev/null 2>&1; then
+    echo "$CRON_FILE: JWT of cron user $CRON_USER stored as secret cron/$SITE, file removed"
+    rm -f "$CRON_FILE"
+  else
+    echo "WARNING: $CRON_FILE: JWT of cron user $CRON_USER could not be stored (wrong password?), file kept - run dbtool -cjwt cron/$SITE -u $CRON_USER and remove it"
+  fi
+done
+CRON_USER=
+CRON_PASSWORD=
+
 ###setup cron
 chmod +rwx /ctsms/install/install_cron.sh
 /ctsms/install/install_cron.sh
