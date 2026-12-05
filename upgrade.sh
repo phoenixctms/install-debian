@@ -384,6 +384,11 @@ if ! dpkg-query -W -f='${Status}' libgd-perl 2>/dev/null | grep -q 'install ok i
   # optional (signup FILE image thumbnails), so a failed install does not abort the upgrade:
   apt-get -q -y -o=Dpkg::Use-Pty=0 install libgd-perl || echo "WARN: libgd-perl could not be installed, the signup shows no image thumbnails." >&2
 fi
+if ! dpkg-query -W -f='${Status}' fonts-noto-core 2>/dev/null | grep -q 'install ok installed'; then
+  # optional (tooltip state diagrams in all languages: e.g. Devanagari; CJK comes with ghostscript's fonts-droid-fallback),
+  # so a failed install does not abort the upgrade:
+  apt-get -q -y -o=Dpkg::Use-Pty=0 install fonts-noto-core || echo "WARN: fonts-noto-core could not be installed, some tooltip state diagrams show boxes instead of letters." >&2
+fi
 if ! dpkg-query -W -f='${Status}' libspreadsheet-parsexlsx-perl 2>/dev/null | grep -q 'install ok installed'; then
   apt-get -q -y -o=Dpkg::Use-Pty=0 install libspreadsheet-parsexlsx-perl
 fi

@@ -492,6 +492,7 @@ libredis-perl \
 libjson-perl \
 libplack-perl \
 libgraphviz-perl \
+fonts-noto-core \
 libgd-perl \
 unixodbc \
 unixodbc-dev \
