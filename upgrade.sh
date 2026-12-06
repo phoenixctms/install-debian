@@ -462,6 +462,13 @@ for CRON_FILE in /etc/cron.d/*; do
   if [ "$SITE" = "ctsms" ] || [ ! -f "$CRON_FILE" ]; then
     continue
   fi
+  #cron ignores a file whose name has other characters than letters, digits, - and _ (e.g. a copy like mysite.bak or
+  #mysite.disabled): it never ran, so it is no site and stays as it is:
+  case "$SITE" in
+    *[!A-Za-z0-9_-]*)
+      continue
+      ;;
+  esac
   #no match is no error (set -e):
   CRON_LINE=$(grep -h -- "/ctsms/dbtool.sh -rdj -u " "$CRON_FILE" | grep -v "^\s*#" | head -n 1 || true)
   if [ -z "$CRON_LINE" ]; then
