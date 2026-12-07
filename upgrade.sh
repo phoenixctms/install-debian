@@ -509,7 +509,7 @@ CRON_PASSWORD=
 
 ###render workflow state diagram images from db and include them for tooltips
 cd /ctsms/bulk_processor/CTSMS/BulkProcessor/Projects/Render
-./render.sh
+CTSMS_SECRETS=/ctsms/secrets ./render.sh
 cd /ctsms/build/ctsms
 mvn -f web/pom.xml -Dmaven.test.skip=true --no-transfer-progress -c
 if [ -f /etc/default/tomcat10 ]; then
