@@ -345,6 +345,21 @@ for TOMCAT_DEFAULT in /etc/default/tomcat10 /etc/default/tomcat9; do
   fi
 done
 
+###database password in the secret store: once the config refers to it (database_password=secret:database_password),
+###an installation without the secret gets a new random password now, while tomcat, apache and cron are stopped
+if grep -q '^database_password *= *secret:database_password' /ctsms/properties/ctsms-applicationcontext.properties 2>/dev/null     && [ ! -f /ctsms/secrets/database_password ]; then
+  DATABASE_PASSWORD=$(head -c 1024 /dev/urandom | tr -dc 'A-Za-z0-9')
+  DATABASE_PASSWORD=${DATABASE_PASSWORD:0:32}
+  sudo -u postgres psql postgres -c "ALTER USER ctsms WITH PASSWORD '$DATABASE_PASSWORD';"
+  (umask 077 && printf '%s' "$DATABASE_PASSWORD" >/ctsms/secrets/database_password)
+  unset DATABASE_PASSWORD
+  echo "new database password stored as secret database_password"
+fi
+if [ -f /ctsms/secrets/database_password ]; then
+  chown ctsms:ctsms /ctsms/secrets/database_password
+  chmod 640 /ctsms/secrets/database_password
+fi
+
 ###build phoenix
 mkdir /ctsms/build
 cd /ctsms/build
