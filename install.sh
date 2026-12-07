@@ -387,7 +387,15 @@ mvn -f core/pom.xml org.andromda.maven.plugins:andromdapp-maven-plugin:schema -D
 
 ###install postgres 17
 apt-get -q -y -o=Dpkg::Use-Pty=0 install postgresql postgresql-plperl
-sudo -u postgres psql postgres -c "CREATE USER ctsms WITH PASSWORD 'ctsms';"
+###database password: random, kept in the secret store as database_password (the config refers to it with
+###secret:database_password); readable by tomcat and the signup web app through the ctsms group
+DATABASE_PASSWORD=$(head -c 1024 /dev/urandom | tr -dc 'A-Za-z0-9')
+DATABASE_PASSWORD=${DATABASE_PASSWORD:0:32}
+sudo -u postgres psql postgres -c "CREATE USER ctsms WITH PASSWORD '$DATABASE_PASSWORD';"
+(umask 077 && printf '%s' "$DATABASE_PASSWORD" >/ctsms/secrets/database_password)
+chown ctsms:ctsms /ctsms/secrets/database_password
+chmod 640 /ctsms/secrets/database_password
+unset DATABASE_PASSWORD
 sudo -u postgres psql postgres -c "CREATE DATABASE ctsms;"
 sudo -u postgres psql postgres -c "GRANT ALL PRIVILEGES ON DATABASE ctsms to ctsms;"
 sudo -u postgres psql postgres -c "ALTER DATABASE ctsms OWNER TO ctsms;"
