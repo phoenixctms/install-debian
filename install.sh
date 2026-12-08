@@ -300,12 +300,16 @@ tar -zxvf /ctsms/master-data.tar.gz -C /ctsms/master_data --strip-components 1
 rm /ctsms/master-data.tar.gz -f
 chown ctsms:ctsms /ctsms -R
 
-###secrets (cron JWTs, passwords): only for ctsms (and tomcat, group), cron/ only for ctsms;
-###signup/ also for the signup web app (apache, in the ctsms group): its files ctsms:ctsms 0640
-mkdir -p /ctsms/secrets/cron /ctsms/secrets/signup
-chown ctsms:ctsms /ctsms/secrets /ctsms/secrets/cron /ctsms/secrets/signup
+###secrets (cron JWTs, passwords): for ctsms and its group (tomcat, and apache for the signup web app), files ctsms:ctsms 0640;
+###cron/ (JWTs of the cron users) and departments/ (site passwords of the account creator) are group-writable (setgid), so
+###tomcat can update their secrets after a password change in the UI. The trade-off: every member of group ctsms (tomcat,
+###apache) can read and replace them; tomcat sees every password at login and issues job JWTs anyway.
+###The secrets directory itself (database_password) and signup/ stay read-only for the group.
+mkdir -p /ctsms/secrets/cron /ctsms/secrets/departments /ctsms/secrets/signup
+chown ctsms:ctsms /ctsms/secrets /ctsms/secrets/cron /ctsms/secrets/departments /ctsms/secrets/signup
 chmod 750 /ctsms/secrets /ctsms/secrets/signup
-chmod 700 /ctsms/secrets/cron
+chmod 2770 /ctsms/secrets/cron /ctsms/secrets/departments
+find /ctsms/secrets/cron /ctsms/secrets/departments -type f -exec chgrp ctsms {} + -exec chmod 640 {} +
 chmod 775 /ctsms
 chmod 775 /ctsms/external_files -R
 wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/update -O /ctsms/update
