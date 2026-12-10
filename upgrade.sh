@@ -403,11 +403,6 @@ if ! dpkg-query -W -f='${Status}' libgd-perl 2>/dev/null | grep -q 'install ok i
   # optional (signup FILE image thumbnails), so a failed install does not abort the upgrade:
   apt-get -q -y -o=Dpkg::Use-Pty=0 install libgd-perl || echo "WARN: libgd-perl could not be installed, the signup shows no image thumbnails." >&2
 fi
-if ! dpkg-query -W -f='${Status}' fonts-noto-core 2>/dev/null | grep -q 'install ok installed'; then
-  # optional (tooltip state diagrams in all languages: e.g. Devanagari; CJK comes with ghostscript's fonts-droid-fallback),
-  # so a failed install does not abort the upgrade:
-  apt-get -q -y -o=Dpkg::Use-Pty=0 install fonts-noto-core || echo "WARN: fonts-noto-core could not be installed, some tooltip state diagrams show boxes instead of letters." >&2
-fi
 if ! dpkg-query -W -f='${Status}' libspreadsheet-parsexlsx-perl 2>/dev/null | grep -q 'install ok installed'; then
   apt-get -q -y -o=Dpkg::Use-Pty=0 install libspreadsheet-parsexlsx-perl
 fi
@@ -513,24 +508,6 @@ CRON_PASSWORD=
 #the JWT secrets stored above are read and updated by tomcat through the group:
 find /ctsms/secrets/cron -type f -exec chgrp ctsms {} + -exec chmod 640 {} +
 
-###render workflow state diagram images from db and include them for tooltips
-cd /ctsms/bulk_processor/CTSMS/BulkProcessor/Projects/Render
-CTSMS_SECRETS=/ctsms/secrets ./render.sh
-cd /ctsms/build/ctsms
-mvn -f web/pom.xml -Dmaven.test.skip=true --no-transfer-progress -c
-if [ -f /etc/default/tomcat10 ]; then
-  /usr/share/java/jakartaee-migration-1.0.8/bin/migrate.sh /ctsms/build/ctsms/web/target/ctsms-$VERSION.war /ctsms/build/ctsms/web/target/ctsms-$VERSION-migrated.war
-  chmod 755 /ctsms/build/ctsms/web/target/ctsms-$VERSION-migrated.war
-  systemctl stop tomcat10
-  rm /var/lib/tomcat10/webapps/ROOT/ -rf
-  cp /ctsms/build/ctsms/web/target/ctsms-$VERSION-migrated.war /var/lib/tomcat10/webapps/ROOT.war
-else
-  chmod 755 /ctsms/build/ctsms/web/target/ctsms-$VERSION.war
-  systemctl stop tomcat9
-  rm /var/lib/tomcat9/webapps/ROOT/ -rf
-  cp /ctsms/build/ctsms/web/target/ctsms-$VERSION.war /var/lib/tomcat9/webapps/ROOT.war
-fi
-
 ###setup cron
 chmod +rwx /ctsms/install/install_cron.sh
 /ctsms/install/install_cron.sh
@@ -555,11 +532,11 @@ if [ -f /ctsms/install/apache/ctsms_fcgid.conf ]; then
   a2enconf ctsms_fcgid
 fi
 
-###ready
+###ready (restart: the running tomcat was started before the permissions were updated)
 if [ -f /etc/default/tomcat10 ]; then
-  systemctl start tomcat10
+  systemctl restart tomcat10
 else
-  systemctl start tomcat9
+  systemctl restart tomcat9
 fi
 systemctl start apache2
 #systemctl start cron

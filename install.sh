@@ -503,19 +503,13 @@ libdbd-pg-perl \
 libredis-perl \
 libjson-perl \
 libplack-perl \
-libgraphviz-perl \
-fonts-noto-core \
 libgd-perl \
 unixodbc \
 unixodbc-dev \
-gnuplot \
-imagemagick \
-ghostscript \
 build-essential \
 cpanminus
 #libcache-memcached-perl \
 #libdancer-session-memcached-perl \
-sed -r -i 's/^\s*(<policy domain="coder" rights="none" pattern="PS" \/>)\s*$/<!--\1-->/' /etc/ImageMagick-7/policy.xml
 if [ "$(lsb_release -d | grep -Ei 'debian')" ]; then
   apt-get -q -y -o=Dpkg::Use-Pty=0 install libsys-cpuaffinity-perl
 else
@@ -572,18 +566,7 @@ wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/ph
 chown root:root /etc/logrotate.d/ctsms
 chmod 644 /etc/logrotate.d/ctsms
 
-###render workflow state diagram images from db and include them for tooltips
-cd /ctsms/bulk_processor/CTSMS/BulkProcessor/Projects/Render
-CTSMS_SECRETS=/ctsms/secrets ./render.sh
-cd /ctsms/build/ctsms
-mvn -f web/pom.xml -Dmaven.test.skip=true --no-transfer-progress -c
-/usr/share/java/jakartaee-migration-1.0.8/bin/migrate.sh /ctsms/build/ctsms/web/target/ctsms-$VERSION.war /ctsms/build/ctsms/web/target/ctsms-$VERSION-migrated.war
-chmod 755 /ctsms/build/ctsms/web/target/ctsms-$VERSION-migrated.war
-systemctl stop tomcat10
-rm /var/lib/tomcat10/webapps/ROOT/ -rf
-cp /ctsms/build/ctsms/web/target/ctsms-$VERSION-migrated.war /var/lib/tomcat10/webapps/ROOT.war
-
-###ready
-systemctl start tomcat10
+###ready (restart: the running tomcat was started before the database was initialized)
+systemctl restart tomcat10
 echo "Phoenix CTMS $VERSION [$COMMIT] installation finished."
 grep 'Log in' /home/phoenix/install.log
