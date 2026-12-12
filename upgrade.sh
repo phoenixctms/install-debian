@@ -519,17 +519,30 @@ chmod 644 /etc/sysctl.d/99-ctsms.conf
 sysctl -p /etc/sysctl.d/99-ctsms.conf
 
 ###apache2 conf from config (vhosts are left as they are)
-if [ -f /ctsms/install/apache/ctsms_fcgid.conf ]; then
+#ctsms_fcgid: mod_fcgid limits of the signup web app; zz_ctsms_security: response headers, no server version
+install_apache_conf() {
   # copy next to the destination and rename, so a failed copy leaves the enabled conf intact
-  FCGID_CONF_TMP=/etc/apache2/conf-available/.ctsms_fcgid.conf.tmp
-  if ! cp /ctsms/install/apache/ctsms_fcgid.conf "$FCGID_CONF_TMP"; then
-    rm -f "$FCGID_CONF_TMP"
+  local name="$1"
+  local tmp="/etc/apache2/conf-available/.$name.conf.tmp"
+  if ! cp "/ctsms/install/apache/$name.conf" "$tmp"; then
+    rm -f "$tmp"
     exit 1
   fi
-  chown root:root "$FCGID_CONF_TMP"
-  chmod 644 "$FCGID_CONF_TMP"
-  mv -f "$FCGID_CONF_TMP" /etc/apache2/conf-available/ctsms_fcgid.conf
-  a2enconf ctsms_fcgid
+  chown root:root "$tmp"
+  chmod 644 "$tmp"
+  mv -f "$tmp" "/etc/apache2/conf-available/$name.conf"
+  a2enconf "$name"
+}
+if [ -f /ctsms/install/apache/ctsms_fcgid.conf ]; then
+  install_apache_conf ctsms_fcgid
+fi
+if [ -f /ctsms/install/apache/zz_ctsms_security.conf ]; then
+  a2enmod headers
+  install_apache_conf zz_ctsms_security
+fi
+#a conf that does not load would keep apache down: say so here, the start below then fails
+if ! apache2ctl configtest; then
+  echo "ERROR: the apache configuration has errors (see above), apache will not start." >&2
 fi
 
 ###ready (restart: the running tomcat was started before the permissions were updated)
