@@ -265,6 +265,37 @@ else
   systemctl stop tomcat9
 fi
 
+###logs and bulk-processor working folders live outside /ctsms, so the re-creation below keeps them:
+###/var/log/ctsms (dbtool.log of cron, install/upgrade logs) and /var/lib/ctsms/bulk_processor/<project> (signup sessions and uploads, ETL logs).
+###the signup runs as www-data, so the bulk-processor folder stays world-writable like the former /ctsms/bulk_processor/output.
+mkdir -p /var/log/ctsms /var/lib/ctsms/bulk_processor
+chown ctsms:ctsms /var/log/ctsms /var/lib/ctsms /var/lib/ctsms/bulk_processor
+chmod 755 /var/log/ctsms /var/lib/ctsms
+chmod 777 /var/lib/ctsms/bulk_processor
+#one-time move of what an older version kept in /ctsms (an entry whose name exists in the new place already is left alone):
+for OLD_FILE in /ctsms/dbtool.log /ctsms/dbtool.log.*; do
+  if [ -f "$OLD_FILE" ] && [ ! -e "/var/log/ctsms/$(basename "$OLD_FILE")" ]; then
+    mv "$OLD_FILE" /var/log/ctsms/
+    echo "$OLD_FILE moved to /var/log/ctsms"
+  fi
+done
+if [ -d /ctsms/bulk_processor/output ] && [ ! -L /ctsms/bulk_processor/output ]; then
+  for OLD_FILE in /ctsms/bulk_processor/output/*; do
+    if [ -e "$OLD_FILE" ] && [ ! -e "/var/lib/ctsms/bulk_processor/$(basename "$OLD_FILE")" ]; then
+      mv "$OLD_FILE" /var/lib/ctsms/bulk_processor/
+      echo "$OLD_FILE moved to /var/lib/ctsms/bulk_processor"
+    fi
+  done
+fi
+OLD_FILE=
+#tomcat runs the bulk-processor jobs, so its sandbox (ReadWritePaths of the drop-in installed by install.sh) follows the working folders:
+if [ -f /etc/systemd/system/tomcat10.service.d/ctsms.conf ]; then
+  wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/tomcat/ctsms.conf -O /etc/systemd/system/tomcat10.service.d/.ctsms.conf.tmp
+  chmod 644 /etc/systemd/system/tomcat10.service.d/.ctsms.conf.tmp
+  mv -f /etc/systemd/system/tomcat10.service.d/.ctsms.conf.tmp /etc/systemd/system/tomcat10.service.d/ctsms.conf
+  systemctl daemon-reload
+fi
+
 ###re-create /ctsms directory with default-config and master-data
 if [ -n "$CONFIG_FROM_TAR" ]; then
   mv /ctsms/config.tar.gz /tmp/config.tar.gz
@@ -438,10 +469,8 @@ wget -4 --no-verbose --no-check-certificate --content-disposition https://codelo
 mkdir -p /ctsms/bulk_processor
 tar -zxvf /ctsms/bulk-processor.tar.gz -C /ctsms/bulk_processor --strip-components 1
 perl /ctsms/bulk_processor/CTSMS/BulkProcessor/Projects/WebApps/minify.pl --folder=/ctsms/bulk_processor/CTSMS/BulkProcessor/Projects/WebApps/Signup
-mkdir /ctsms/bulk_processor/output
 chown ctsms:ctsms /ctsms/bulk_processor -R
 chmod 755 /ctsms/bulk_processor -R
-chmod 777 /ctsms/bulk_processor/output -R
 rm /ctsms/bulk-processor.tar.gz -f
 wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/ecrfdataexport.sh -O /ctsms/ecrfdataexport.sh
 chown ctsms:ctsms /ctsms/ecrfdataexport.sh
@@ -511,6 +540,11 @@ find /ctsms/secrets/cron -type f -exec chgrp ctsms {} + -exec chmod 640 {} +
 ###setup cron
 chmod +rwx /ctsms/install/install_cron.sh
 /ctsms/install/install_cron.sh
+
+###setup logrotate (on every upgrade, so a changed log path reaches existing installs)
+wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/logrotate/ctsms -O /etc/logrotate.d/ctsms
+chown root:root /etc/logrotate.d/ctsms
+chmod 644 /etc/logrotate.d/ctsms
 
 ### Setup kernel tuning via sysctl.d
 cp /ctsms/install/sysctl/99-ctsms.conf /etc/sysctl.d/99-ctsms.conf

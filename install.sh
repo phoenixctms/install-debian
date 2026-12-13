@@ -252,6 +252,14 @@ ntpd -s
 useradd ctsms
 # -p '*' --groups sudo
 
+###logs and bulk-processor working folders live outside /ctsms, so an upgrade (which re-creates /ctsms) keeps them:
+###/var/log/ctsms (dbtool.log of cron, install/upgrade logs) and /var/lib/ctsms/bulk_processor/<project> (signup sessions and uploads, ETL logs).
+###the signup runs as www-data, so the bulk-processor folder is world-writable.
+mkdir -p /var/log/ctsms /var/lib/ctsms/bulk_processor
+chown ctsms:ctsms /var/log/ctsms /var/lib/ctsms /var/lib/ctsms/bulk_processor
+chmod 755 /var/log/ctsms /var/lib/ctsms
+chmod 777 /var/lib/ctsms/bulk_processor
+
 ###prepare /ctsms directory with default-config and master-data
 mkdir /ctsms
 rm /ctsms/bulk_processor/ -rf
@@ -523,10 +531,8 @@ cpanm --notest DateTime::Format::Excel
 wget -4 --no-verbose --no-check-certificate --content-disposition https://codeload.github.com/phoenixctms/bulk-processor/tar.gz/$TAG -O /ctsms/bulk-processor.tar.gz
 tar -zxvf /ctsms/bulk-processor.tar.gz -C /ctsms/bulk_processor --strip-components 1
 perl /ctsms/bulk_processor/CTSMS/BulkProcessor/Projects/WebApps/minify.pl --folder=/ctsms/bulk_processor/CTSMS/BulkProcessor/Projects/WebApps/Signup
-mkdir /ctsms/bulk_processor/output
 chown ctsms:ctsms /ctsms/bulk_processor -R
 chmod 755 /ctsms/bulk_processor -R
-chmod 777 /ctsms/bulk_processor/output -R
 rm /ctsms/bulk-processor.tar.gz -f
 wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/ecrfdataexport.sh -O /ctsms/ecrfdataexport.sh
 chown ctsms:ctsms /ctsms/ecrfdataexport.sh
@@ -569,4 +575,8 @@ chmod 644 /etc/logrotate.d/ctsms
 ###ready (restart: the running tomcat was started before the database was initialized)
 systemctl restart tomcat10
 echo "Phoenix CTMS $VERSION [$COMMIT] installation finished."
-grep 'Log in' /home/phoenix/install.log
+#repeat the login line of init_database.sh from the newest install log (phoenix_install writes it):
+INSTALL_LOG=$(ls -1t /var/log/ctsms/install_*.log 2>/dev/null | head -n 1 || true)
+if [ -n "$INSTALL_LOG" ]; then
+  grep 'Log in' "$INSTALL_LOG" || true
+fi
