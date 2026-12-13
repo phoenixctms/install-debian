@@ -253,7 +253,7 @@ useradd ctsms
 # -p '*' --groups sudo
 
 ###logs and bulk-processor working folders live outside /ctsms, so an upgrade (which re-creates /ctsms) keeps them:
-###/var/log/ctsms (dbtool.log of cron, install/upgrade logs) and /var/lib/ctsms/bulk_processor/<project> (signup sessions and uploads, ETL logs).
+###/var/log/ctsms (dbtool.log of cron, install/upgrade logs) and /var/lib/ctsms/bulk_processor/<project> (signup uploads, signup and ETL logs).
 ###the signup runs as www-data, so the bulk-processor folder is world-writable.
 mkdir -p /var/log/ctsms /var/lib/ctsms/bulk_processor
 chown ctsms:ctsms /var/log/ctsms /var/lib/ctsms /var/lib/ctsms/bulk_processor
