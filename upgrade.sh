@@ -266,7 +266,7 @@ else
 fi
 
 ###logs and bulk-processor working folders live outside /ctsms, so the re-creation below keeps them:
-###/var/log/ctsms (dbtool.log of cron, install/upgrade logs) and /var/lib/ctsms/bulk_processor/<project> (signup sessions and uploads, ETL logs).
+###/var/log/ctsms (dbtool.log of cron, install/upgrade logs) and /var/lib/ctsms/bulk_processor/<project> (signup uploads, signup and ETL logs).
 ###the signup runs as www-data, so the bulk-processor folder stays world-writable like the former /ctsms/bulk_processor/output.
 mkdir -p /var/log/ctsms /var/lib/ctsms/bulk_processor
 chown ctsms:ctsms /var/log/ctsms /var/lib/ctsms /var/lib/ctsms/bulk_processor
