@@ -572,6 +572,28 @@ wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/ph
 chown root:root /etc/logrotate.d/ctsms
 chmod 644 /etc/logrotate.d/ctsms
 
+###journal: tomcat's console output (the ctsms application log) goes to the systemd journal; keep it up to 3 years.
+###MaxRetentionSec is only an upper limit, the size cap decides how far back the journal reaches: JOURNAL_MAX_USE of the
+###config's install/environment (e.g. 20G), else journald's default (10% of the file system, at most 4G).
+JOURNAL_CONF_TMP=$(mktemp)
+{
+  echo '[Journal]'
+  echo 'Storage=persistent'
+  echo 'MaxRetentionSec=3year'
+  if [ -n "${JOURNAL_MAX_USE:-}" ]; then
+    if ! [[ "$JOURNAL_MAX_USE" =~ ^[0-9]+[KMGT]?$ ]]; then
+      echo "ERROR: JOURNAL_MAX_USE '$JOURNAL_MAX_USE' is no size like 20G." >&2
+      rm -f "$JOURNAL_CONF_TMP"
+      exit 1
+    fi
+    echo "SystemMaxUse=$JOURNAL_MAX_USE"
+  fi
+} >"$JOURNAL_CONF_TMP"
+mkdir -p /etc/systemd/journald.conf.d
+install -o root -g root -m 644 "$JOURNAL_CONF_TMP" /etc/systemd/journald.conf.d/ctsms.conf
+rm -f "$JOURNAL_CONF_TMP"
+systemctl restart systemd-journald
+
 ###ready (restart: the running tomcat was started before the database was initialized)
 systemctl restart tomcat10
 echo "Phoenix CTMS $VERSION [$COMMIT] installation finished."
