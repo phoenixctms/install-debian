@@ -1,8 +1,21 @@
 /var/log/ctsms/dbtool.log {
 su ctsms ctsms
 copytruncate
-daily
-rotate 7
+weekly
+rotate 156
+compress
+delaycompress
 missingok
-size 5M
+notifempty
+}
+
+/var/lib/ctsms/bulk_processor/*/log/production.log {
+su ctsms ctsms
+copytruncate
+weekly
+rotate 156
+compress
+delaycompress
+missingok
+notifempty
 }
