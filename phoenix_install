@@ -8,7 +8,8 @@ chmod 744 ~/install.sh
 # the log goes to /var/log/ctsms, readable by root only (it holds the initial password of the web login):
 INSTALL_LOG=/var/log/ctsms/install_$(date "+%Y%m%d%H%M%S").log
 sudo mkdir -p /var/log/ctsms
-sudo install -m 600 /dev/null "$INSTALL_LOG"
+sudo touch "$INSTALL_LOG"
+sudo chmod 600 "$INSTALL_LOG"
 sudo ~/install.sh 2>&1 | sudo tee -a "$INSTALL_LOG"
 
 # Delete me
