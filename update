@@ -22,7 +22,13 @@ if [ -z "${TMUX:-}" ]; then
 fi
 
 CURRENT_TIME=$(date "+%Y%m%d%H%M%S")
-LOG=~/upgrade_$CURRENT_TIME.log
+# the log is kept in /var/log/ctsms, outside /ctsms (which the upgrade re-creates); root-owned, read it with sudo:
+LOG=/var/log/ctsms/upgrade_$CURRENT_TIME.log
+if ! sudo mkdir -p /var/log/ctsms || ! sudo install -m 640 /dev/null "$LOG"; then
+  echo "ERROR: Could not create the upgrade log $LOG." >&2
+  exit 1
+fi
+echo "Upgrade log: $LOG"
 ABORT_NOTE="Refusing to start the upgrade."
 
 die() {
@@ -36,7 +42,7 @@ die() {
       if [ -n "${ABORT_NOTE:-}" ]; then
         echo "$ABORT_NOTE"
       fi
-    } >> "$LOG"
+    } | sudo tee -a "$LOG" >/dev/null
   fi
   exit 1
 }
@@ -127,7 +133,7 @@ if ! valid_git_ref "$TAG"; then
   die "Branch or tag '${TAG}' is not a valid git ref."
 fi
 TAG_URL=$(urlencode_ref "$TAG")
-echo "Verifying branch or tag '${TAG}' in phoenixctms/install-debian ..." | tee -a "$LOG"
+echo "Verifying branch or tag '${TAG}' in phoenixctms/install-debian ..." | sudo tee -a "$LOG"
 require_github_ref "phoenixctms/install-debian" "$TAG"
 
 if ! wget -4 -q --no-check-certificate -O ~/upgrade.sh "https://raw.githubusercontent.com/phoenixctms/install-debian/${TAG_URL}/upgrade.sh"; then
@@ -136,4 +142,5 @@ if ! wget -4 -q --no-check-certificate -O ~/upgrade.sh "https://raw.githubuserco
 fi
 chmod 744 ~/upgrade.sh
 
-sudo ~/upgrade.sh "$@" 2>&1 | tee -a "$LOG"
+sudo ~/upgrade.sh "$@" 2>&1 | sudo tee -a "$LOG"
+echo "Upgrade log: $LOG"

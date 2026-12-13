@@ -1,4 +1,4 @@
-/ctsms/dbtool.log {
+/var/log/ctsms/dbtool.log {
 su ctsms ctsms
 copytruncate
 daily
