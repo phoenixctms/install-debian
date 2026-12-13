@@ -24,7 +24,8 @@ fi
 CURRENT_TIME=$(date "+%Y%m%d%H%M%S")
 # the log is kept in /var/log/ctsms, outside /ctsms (which the upgrade re-creates); root-owned, read it with sudo:
 LOG=/var/log/ctsms/upgrade_$CURRENT_TIME.log
-if ! sudo mkdir -p /var/log/ctsms || ! sudo install -m 640 /dev/null "$LOG"; then
+# created empty and then restricted, never truncated (a second run in the same second appends):
+if ! sudo mkdir -p /var/log/ctsms || ! sudo touch "$LOG" || ! sudo chmod 640 "$LOG"; then
   echo "ERROR: Could not create the upgrade log $LOG." >&2
   exit 1
 fi
