@@ -91,17 +91,19 @@ accept_http_code() {
     200) ;;
     404) die "$3" ;;
     401) die "GitHub rejected the token while checking ${2}." ;;
-    000) die "Could not reach raw.githubusercontent.com to verify ${2}.${HTTP_STATUS_DETAIL:+ $HTTP_STATUS_DETAIL}" ;;
+    000) die "Could not reach GitHub to verify ${2}.${HTTP_STATUS_DETAIL:+ $HTTP_STATUS_DETAIL}" ;;
     *) die "GitHub returned HTTP ${1} while checking ${2}." ;;
   esac
 }
 
-# A file that is present on every branch and tag we ship for that repo.
-sentinel_file() {
+# $1 owner/repo, $2 ref: a URL that exists if the ref does. Our repos: a file that is present on every branch and tag.
+# Any other config repo: the archive that is downloaded later (it need not have a particular file).
+ref_url() {
   case "$1" in
-    phoenixctms/install-debian) printf '%s' upgrade.sh ;;
-    phoenixctms/ctsms) printf '%s' pom.xml ;;
-    *) printf '%s' README.md ;;
+    phoenixctms/install-debian) printf '%s' "https://raw.githubusercontent.com/$1/$2/upgrade.sh" ;;
+    phoenixctms/ctsms) printf '%s' "https://raw.githubusercontent.com/$1/$2/pom.xml" ;;
+    phoenixctms/*) printf '%s' "https://raw.githubusercontent.com/$1/$2/README.md" ;;
+    *) printf '%s' "https://codeload.github.com/$1/tar.gz/$2" ;;
   esac
 }
 
@@ -111,20 +113,19 @@ require_github_ref() {
   local ref="$2"
   local token="${3:-}"
   local role="${4:-}"
-  local place file ref_code master_code missing_repo
+  local place ref_code master_code missing_repo
   if [ -n "$role" ]; then
     place="${role} '${repo}'"
   else
     place="'${repo}'"
   fi
-  file=$(sentinel_file "$repo")
-  http_status "https://raw.githubusercontent.com/${repo}/${ref}/${file}" "$token"
+  http_status "$(ref_url "$repo" "$ref")" "$token"
   ref_code=$HTTP_CODE
   if [ "$ref_code" = "200" ]; then
     return
   fi
   if [ "$ref_code" = "404" ] && [ "$ref" != "master" ]; then
-    http_status "https://raw.githubusercontent.com/${repo}/master/${file}" "$token"
+    http_status "$(ref_url "$repo" master)" "$token"
     master_code=$HTTP_CODE
     if [ "$master_code" = "200" ]; then
       die "Branch or tag '${ref}' was not found in ${place}."
@@ -167,9 +168,6 @@ require_ctsms_ref() {
         accept_http_code "$tree_code" "tag '${TAG}' in phoenixctms/ctsms" "Tag '${TAG}' was not found in phoenixctms/ctsms."
       fi
       die "Tag '${TAG}' was not found in phoenixctms/ctsms."
-      ;;
-    000)
-      require_github_ref "phoenixctms/ctsms" "$TAG"
       ;;
     *) accept_http_code "$code" "tag '${TAG}' in phoenixctms/ctsms" "Tag '${TAG}' was not found in phoenixctms/ctsms." ;;
   esac
@@ -244,6 +242,41 @@ if [ -n "$CONFIG_REPO" ] && [ -z "$TOKEN" ]; then
   require_config_repo_ssh "$KEY"
 fi
 
+###every source is downloaded (and checked) here, before anything on this host is changed: a failed download must not stop a run halfway
+# $1 name of the archive, $2 owner/repo, $3 token (optional)
+fetch_archive() {
+  local file="$DOWNLOADS/$1.tar.gz"
+  local url="https://codeload.github.com/$2/tar.gz/$TAG"
+  echo "Downloading $2 ($TAG) ..."
+  if [ -n "${3:-}" ]; then
+    wget -4 --no-verbose --no-check-certificate --header "Authorization: token $3" -O "$file" "$url" || die "Could not download ${url}."
+  else
+    wget -4 --no-verbose --no-check-certificate -O "$file" "$url" || die "Could not download ${url}."
+  fi
+  tar -tzf "$file" >/dev/null || die "The archive of $2 is damaged (${url})."
+}
+DOWNLOADS=$(mktemp -d /var/tmp/ctsms-install.XXXXXX)
+trap 'rm -rf "$DOWNLOADS"' EXIT
+INSTALL_FILES="$DOWNLOADS/install-debian"
+mkdir -p "$INSTALL_FILES" "$DOWNLOADS/config"
+###config: public default | PAT (TOKEN set) | SSH deploy key (CONFIG_REPO set, TOKEN empty)
+if [ -z "$CONFIG_REPO" ]; then
+  fetch_archive config phoenixctms/config-default
+  tar -xzf "$DOWNLOADS/config.tar.gz" -C "$DOWNLOADS/config" --strip-components 1
+elif [ -n "$TOKEN" ]; then
+  fetch_archive config "$CONFIG_REPO" "$TOKEN"
+  tar -xzf "$DOWNLOADS/config.tar.gz" -C "$DOWNLOADS/config" --strip-components 1
+else
+  GIT_SSH_COMMAND="ssh -i $KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/root/.ssh/known_hosts" \
+    git clone --depth 1 --branch "$TAG" "git@github.com:${CONFIG_REPO}.git" "$DOWNLOADS/config" || die "Could not clone config repo '${CONFIG_REPO}'."
+  rm -rf "$DOWNLOADS/config/.git"
+fi
+fetch_archive install-debian phoenixctms/install-debian
+tar -xzf "$DOWNLOADS/install-debian.tar.gz" -C "$INSTALL_FILES" --strip-components 1
+fetch_archive master-data phoenixctms/master-data
+fetch_archive bulk-processor phoenixctms/bulk-processor
+fetch_archive ctsms phoenixctms/ctsms
+
 ###sync time
 apt-get -q -y -o=Dpkg::Use-Pty=0 install openntpd
 ntpd -s
@@ -263,37 +296,13 @@ chmod 777 /var/lib/ctsms/bulk_processor
 ###prepare /ctsms directory with default-config and master-data
 mkdir /ctsms
 rm /ctsms/bulk_processor/ -rf
-wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/dbtool.sh -O /ctsms/dbtool.sh
+cp "$INSTALL_FILES/dbtool.sh" /ctsms/dbtool.sh
 chown ctsms:ctsms /ctsms/dbtool.sh
 chmod 755 /ctsms/dbtool.sh
-wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/clearcache.sh -O /ctsms/clearcache.sh
+cp "$INSTALL_FILES/clearcache.sh" /ctsms/clearcache.sh
 chown ctsms:ctsms /ctsms/clearcache.sh
 chmod 755 /ctsms/clearcache.sh
-###config: public default | PAT (TOKEN set) | SSH deploy key (CONFIG_REPO set, TOKEN empty)
-if [ -z "$CONFIG_REPO" ]; then
-  wget -4 --no-verbose --no-check-certificate --content-disposition https://codeload.github.com/phoenixctms/config-default/tar.gz/$TAG -O /ctsms/config.tar.gz
-  tar -zxvf /ctsms/config.tar.gz -C /ctsms --strip-components 1
-  rm /ctsms/config.tar.gz -f
-elif [ -n "$TOKEN" ]; then
-  wget -4 --no-verbose --no-check-certificate --header "Authorization: token $TOKEN" --content-disposition https://codeload.github.com/$CONFIG_REPO/tar.gz/$TAG -O /ctsms/config.tar.gz
-  tar -zxvf /ctsms/config.tar.gz -C /ctsms --strip-components 1
-  rm /ctsms/config.tar.gz -f
-else
-  KEY="${CTSMS_CONFIG_SSH_KEY:-/root/.ssh/ctsms_config_deploy}"
-  if [ ! -f "$KEY" ]; then
-    echo "CONFIG_REPO is set without TOKEN, but deploy key not found: $KEY" >&2
-    echo "Run /ctsms/setup-config-deploy-key.sh (as your normal user; it will sudo) and add the public key as a read-only GitHub deploy key, or pass a TOKEN for PAT mode." >&2
-    exit 1
-  fi
-  apt-get -q -y -o=Dpkg::Use-Pty=0 install git openssh-client
-  CONFIG_TMP_DIR="$(mktemp -d)"
-  chmod 700 "$CONFIG_TMP_DIR"
-  GIT_SSH_COMMAND="ssh -i $KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/root/.ssh/known_hosts" \
-    git clone --depth 1 --branch "$TAG" "git@github.com:${CONFIG_REPO}.git" "$CONFIG_TMP_DIR/ctsms-config"
-  rm -rf "$CONFIG_TMP_DIR/ctsms-config/.git"
-  cp -a "$CONFIG_TMP_DIR/ctsms-config/." /ctsms/
-  rm -rf "$CONFIG_TMP_DIR"
-fi
+cp -a "$DOWNLOADS/config/." /ctsms/
 if [ -f /ctsms/install/environment ]; then
   source /ctsms/install/environment
 fi
@@ -301,11 +310,9 @@ sed -r -i "s/-Xms[^ ]+/-Xms$XMS/" /ctsms/dbtool.sh
 sed -r -i "s/-Xmx[^ ]+/-Xmx$XMX/" /ctsms/dbtool.sh
 sed -r -i "s/-Xss[^ ]+/-Xss$XSS/" /ctsms/dbtool.sh
 sed -r -i "s/-XX:ReservedCodeCacheSize=[^ ]+/-XX:ReservedCodeCacheSize=$PERM/" /ctsms/dbtool.sh
-wget -4 --no-verbose --no-check-certificate --content-disposition https://codeload.github.com/phoenixctms/master-data/tar.gz/$TAG -O /ctsms/master-data.tar.gz
 rm /ctsms/master_data -rf
 mkdir /ctsms/master_data
-tar -zxvf /ctsms/master-data.tar.gz -C /ctsms/master_data --strip-components 1
-rm /ctsms/master-data.tar.gz -f
+tar -zxvf "$DOWNLOADS/master-data.tar.gz" -C /ctsms/master_data --strip-components 1
 chown ctsms:ctsms /ctsms -R
 
 ###secrets (cron JWTs, passwords): for ctsms and its group (tomcat, and apache for the signup web app), files ctsms:ctsms 0640;
@@ -320,9 +327,9 @@ chmod 2770 /ctsms/secrets/cron /ctsms/secrets/departments /ctsms/secrets/signup
 find /ctsms/secrets/cron /ctsms/secrets/departments /ctsms/secrets/signup -type f -exec chgrp ctsms {} + -exec chmod 640 {} +
 chmod 775 /ctsms
 chmod 775 /ctsms/external_files -R
-wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/update -O /ctsms/update
+cp "$INSTALL_FILES/update" /ctsms/update
 chmod 755 /ctsms/update
-wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/setup-config-deploy-key.sh -O /ctsms/setup-config-deploy-key.sh
+cp "$INSTALL_FILES/setup-config-deploy-key.sh" /ctsms/setup-config-deploy-key.sh
 chmod 755 /ctsms/setup-config-deploy-key.sh
 
 ###install OpenJDK 17
@@ -342,9 +349,9 @@ systemctl stop tomcat10
 usermod --append --groups ctsms tomcat
 #allow ctsms user to load jars from exploded .war:
 usermod --append --groups tomcat,adm ctsms
-wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/tomcat/workers.properties -O /etc/tomcat10/workers.properties
+cp "$INSTALL_FILES/tomcat/workers.properties" /etc/tomcat10/workers.properties
 chown root:tomcat /etc/tomcat10/workers.properties
-wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/tomcat/server.xml -O /etc/tomcat10/server.xml
+cp "$INSTALL_FILES/tomcat/server.xml" /etc/tomcat10/server.xml
 chown root:tomcat /etc/tomcat10/server.xml
 chmod 640 /etc/tomcat10/workers.properties
 chmod 770 /var/log/tomcat10
@@ -358,11 +365,11 @@ echo 'CTSMS_JAVA=/ctsms/java' >>/etc/default/tomcat10
 echo 'CTSMS_SECRETS=/ctsms/secrets' >>/etc/default/tomcat10
 mkdir /etc/systemd/system/tomcat10.service.d
 chmod 755 /etc/systemd/system/tomcat10.service.d
-wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/tomcat/ctsms.conf -O /etc/systemd/system/tomcat10.service.d/ctsms.conf
+cp "$INSTALL_FILES/tomcat/ctsms.conf" /etc/systemd/system/tomcat10.service.d/ctsms.conf
 chmod 644 /etc/systemd/system/tomcat10.service.d/ctsms.conf
 systemctl daemon-reload
 systemctl start tomcat10
-wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/tomcat/jakartaee-migration-1.0.8-bin.tar.gz -O /ctsms/jakartaee-migration-1.0.8-bin.tar.gz
+cp "$INSTALL_FILES/tomcat/jakartaee-migration-1.0.8-bin.tar.gz" /ctsms/jakartaee-migration-1.0.8-bin.tar.gz
 tar -xvzf /ctsms/jakartaee-migration-1.0.8-bin.tar.gz -C /usr/share/java
 
 ###build phoenix
@@ -370,19 +377,15 @@ apt-get -q -y -o=Dpkg::Use-Pty=0 install git maven
 rm /ctsms/build/ -rf
 mkdir /ctsms/build
 cd /ctsms/build
-wget -4 --no-verbose --no-check-certificate --content-disposition https://codeload.github.com/phoenixctms/ctsms/tar.gz/$TAG -O /ctsms/build/ctsms.tar.gz
 mkdir -p /ctsms/build/ctsms
-tar -xzf /ctsms/build/ctsms.tar.gz -C /ctsms/build/ctsms --strip-components 1
-rm -f /ctsms/build/ctsms.tar.gz
+tar -xzf "$DOWNLOADS/ctsms.tar.gz" -C /ctsms/build/ctsms --strip-components 1
 cd /ctsms/build/ctsms
 VERSION=$(grep -oP '<application.version>\K[^<]+' /ctsms/build/ctsms/pom.xml)
 [ -z "$VERSION" ] && { echo "ERROR: Could not read version from pom.xml"; exit 1; }
-if git rev-parse --short HEAD >/dev/null 2>&1; then
-  COMMIT=$(git rev-parse --short HEAD)
-else
-  COMMIT="$TAG"
-fi
-sed -r -i "s/<application.version>([^<]+)<\/application.version>/<application.version>\1 [$COMMIT]<\/application.version>/" /ctsms/build/ctsms/pom.xml
+# the commit the archive was made from (GitHub writes it into the archive), shown with the version:
+COMMIT=$(gzip -dc "$DOWNLOADS/ctsms.tar.gz" 2>/dev/null | git get-tar-commit-id 2>/dev/null | cut -c1-9 || true)
+COMMIT=${COMMIT:-$TAG}
+sed -r -i "s|<application.version>([^<]+)</application.version>|<application.version>\1 [$COMMIT]</application.version>|" /ctsms/build/ctsms/pom.xml
 UUID=$(cat /proc/sys/kernel/random/uuid)
 sed -r -i "s/<application\.uuid><\/application\.uuid>/<application.uuid>$UUID<\/application.uuid>/" /ctsms/build/ctsms/pom.xml
 mvn install -DskipTests --no-transfer-progress -c
@@ -411,10 +414,10 @@ unset DATABASE_PASSWORD
 sudo -u postgres psql postgres -c "CREATE DATABASE ctsms;"
 sudo -u postgres psql postgres -c "GRANT ALL PRIVILEGES ON DATABASE ctsms to ctsms;"
 sudo -u postgres psql postgres -c "ALTER DATABASE ctsms OWNER TO ctsms;"
-sudo -u postgres psql ctsms < /ctsms/build/ctsms/core/db/dbtool.sql
-sudo -u ctsms psql -U ctsms ctsms < /ctsms/build/ctsms/core/db/schema-create.sql
-sudo -u ctsms psql -U ctsms ctsms < /ctsms/build/ctsms/core/db/index-create.sql
-sudo -u ctsms psql -U ctsms ctsms < /ctsms/build/ctsms/core/db/schema-set-version.sql
+sudo -u postgres psql -v ON_ERROR_STOP=1 ctsms < /ctsms/build/ctsms/core/db/dbtool.sql
+sudo -u ctsms psql -v ON_ERROR_STOP=1 -U ctsms ctsms < /ctsms/build/ctsms/core/db/schema-create.sql
+sudo -u ctsms psql -v ON_ERROR_STOP=1 -U ctsms ctsms < /ctsms/build/ctsms/core/db/index-create.sql
+sudo -u ctsms psql -v ON_ERROR_STOP=1 -U ctsms ctsms < /ctsms/build/ctsms/core/db/schema-set-version.sql
 
 ###apply additional database changes from config (optional)
 for sql in /ctsms/install/sql/*.sql; do
@@ -528,22 +531,20 @@ cpanm --notest DBD::ODBC
 cpanm --notest Dancer::Plugin::I18N
 cpanm --notest Dancer::Session::Redis
 cpanm --notest DateTime::Format::Excel
-wget -4 --no-verbose --no-check-certificate --content-disposition https://codeload.github.com/phoenixctms/bulk-processor/tar.gz/$TAG -O /ctsms/bulk-processor.tar.gz
-tar -zxvf /ctsms/bulk-processor.tar.gz -C /ctsms/bulk_processor --strip-components 1
+tar -zxvf "$DOWNLOADS/bulk-processor.tar.gz" -C /ctsms/bulk_processor --strip-components 1
 perl /ctsms/bulk_processor/CTSMS/BulkProcessor/Projects/WebApps/minify.pl --folder=/ctsms/bulk_processor/CTSMS/BulkProcessor/Projects/WebApps/Signup
 chown ctsms:ctsms /ctsms/bulk_processor -R
 chmod 755 /ctsms/bulk_processor -R
-rm /ctsms/bulk-processor.tar.gz -f
-wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/ecrfdataexport.sh -O /ctsms/ecrfdataexport.sh
+cp "$INSTALL_FILES/ecrfdataexport.sh" /ctsms/ecrfdataexport.sh
 chown ctsms:ctsms /ctsms/ecrfdataexport.sh
 chmod 755 /ctsms/ecrfdataexport.sh
-wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/ecrfdataimport.sh -O /ctsms/ecrfdataimport.sh
+cp "$INSTALL_FILES/ecrfdataimport.sh" /ctsms/ecrfdataimport.sh
 chown ctsms:ctsms /ctsms/ecrfdataimport.sh
 chmod 755 /ctsms/ecrfdataimport.sh
-wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/inquirydataexport.sh -O /ctsms/inquirydataexport.sh
+cp "$INSTALL_FILES/inquirydataexport.sh" /ctsms/inquirydataexport.sh
 chown ctsms:ctsms /ctsms/inquirydataexport.sh
 chmod 755 /ctsms/inquirydataexport.sh
-wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/inquirydataimport.sh -O /ctsms/inquirydataimport.sh
+cp "$INSTALL_FILES/inquirydataimport.sh" /ctsms/inquirydataimport.sh
 chown ctsms:ctsms /ctsms/inquirydataimport.sh
 chmod 755 /ctsms/inquirydataimport.sh
 
@@ -568,7 +569,7 @@ chmod 644 /etc/sysctl.d/99-ctsms.conf
 sysctl -p /etc/sysctl.d/99-ctsms.conf
 
 ###setup logrotate
-wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/logrotate/ctsms -O /etc/logrotate.d/ctsms
+cp "$INSTALL_FILES/logrotate/ctsms" /etc/logrotate.d/ctsms
 chown root:root /etc/logrotate.d/ctsms
 chmod 644 /etc/logrotate.d/ctsms
 

@@ -91,17 +91,19 @@ accept_http_code() {
     200) ;;
     404) die "$3" ;;
     401) die "GitHub rejected the token while checking ${2}." ;;
-    000) die "Could not reach raw.githubusercontent.com to verify ${2}.${HTTP_STATUS_DETAIL:+ $HTTP_STATUS_DETAIL}" ;;
+    000) die "Could not reach GitHub to verify ${2}.${HTTP_STATUS_DETAIL:+ $HTTP_STATUS_DETAIL}" ;;
     *) die "GitHub returned HTTP ${1} while checking ${2}." ;;
   esac
 }
 
-# A file that is present on every branch and tag we ship for that repo.
-sentinel_file() {
+# $1 owner/repo, $2 ref: a URL that exists if the ref does. Our repos: a file that is present on every branch and tag.
+# Any other config repo: the archive that is downloaded later (it need not have a particular file).
+ref_url() {
   case "$1" in
-    phoenixctms/install-debian) printf '%s' upgrade.sh ;;
-    phoenixctms/ctsms) printf '%s' pom.xml ;;
-    *) printf '%s' README.md ;;
+    phoenixctms/install-debian) printf '%s' "https://raw.githubusercontent.com/$1/$2/upgrade.sh" ;;
+    phoenixctms/ctsms) printf '%s' "https://raw.githubusercontent.com/$1/$2/pom.xml" ;;
+    phoenixctms/*) printf '%s' "https://raw.githubusercontent.com/$1/$2/README.md" ;;
+    *) printf '%s' "https://codeload.github.com/$1/tar.gz/$2" ;;
   esac
 }
 
@@ -111,20 +113,19 @@ require_github_ref() {
   local ref="$2"
   local token="${3:-}"
   local role="${4:-}"
-  local place file ref_code master_code missing_repo
+  local place ref_code master_code missing_repo
   if [ -n "$role" ]; then
     place="${role} '${repo}'"
   else
     place="'${repo}'"
   fi
-  file=$(sentinel_file "$repo")
-  http_status "https://raw.githubusercontent.com/${repo}/${ref}/${file}" "$token"
+  http_status "$(ref_url "$repo" "$ref")" "$token"
   ref_code=$HTTP_CODE
   if [ "$ref_code" = "200" ]; then
     return
   fi
   if [ "$ref_code" = "404" ] && [ "$ref" != "master" ]; then
-    http_status "https://raw.githubusercontent.com/${repo}/master/${file}" "$token"
+    http_status "$(ref_url "$repo" master)" "$token"
     master_code=$HTTP_CODE
     if [ "$master_code" = "200" ]; then
       die "Branch or tag '${ref}' was not found in ${place}."
@@ -167,10 +168,6 @@ require_ctsms_ref() {
         accept_http_code "$tree_code" "tag '${TAG}' in phoenixctms/ctsms" "Tag '${TAG}' was not found in phoenixctms/ctsms."
       fi
       die "Tag '${TAG}' was not found in phoenixctms/ctsms."
-      ;;
-    000)
-      # codeload did not answer; raw.githubusercontent.com is enough to know the ref exists.
-      require_github_ref "phoenixctms/ctsms" "$TAG"
       ;;
     *) accept_http_code "$code" "tag '${TAG}' in phoenixctms/ctsms" "Tag '${TAG}' was not found in phoenixctms/ctsms." ;;
   esac
@@ -228,33 +225,87 @@ require_upgrade_sources() {
 ###verify branch and config repo before stopping services or replacing /ctsms
 require_upgrade_sources
 
-###fetch config before wiping /ctsms: public default | PAT (TOKEN set) | SSH deploy key (CONFIG_REPO set, TOKEN empty)
-CONFIG_FROM_TAR=
-CONFIG_FROM_DIR=
-CONFIG_TMP_DIR=
+###every source is downloaded (and checked) here, before anything on this host is changed: a failed download must not stop a run halfway
+# $1 name of the archive, $2 owner/repo, $3 token (optional)
+fetch_archive() {
+  local file="$DOWNLOADS/$1.tar.gz"
+  local url="https://codeload.github.com/$2/tar.gz/$TAG"
+  echo "Downloading $2 ($TAG) ..."
+  if [ -n "${3:-}" ]; then
+    wget -4 --no-verbose --no-check-certificate --header "Authorization: token $3" -O "$file" "$url" || die "Could not download ${url}."
+  else
+    wget -4 --no-verbose --no-check-certificate -O "$file" "$url" || die "Could not download ${url}."
+  fi
+  tar -tzf "$file" >/dev/null || die "The archive of $2 is damaged (${url})."
+}
+#what has to survive the re-creation of /ctsms is kept here meanwhile, on the same file system (a rename, no copy), for root only.
+#A run that stopped halfway leaves it behind, and the next run takes it from here:
+STAGING=/ctsms.upgrade
+DOWNLOADS="$STAGING/downloads"
+INSTALL_FILES="$DOWNLOADS/install-debian"
+mkdir -p "$STAGING"
+chown root:root "$STAGING"
+chmod 700 "$STAGING"
+rm -rf "$DOWNLOADS"
+mkdir -p "$INSTALL_FILES" "$DOWNLOADS/config"
+
+if ! command -v git >/dev/null 2>&1 || ! command -v ssh >/dev/null 2>&1; then
+  apt-get -q -y -o=Dpkg::Use-Pty=0 install git openssh-client
+fi
+
+###config: public default | PAT (TOKEN set) | SSH deploy key (CONFIG_REPO set, TOKEN empty)
 if [ -z "$CONFIG_REPO" ]; then
-  wget -4 --no-verbose --no-check-certificate --content-disposition https://codeload.github.com/phoenixctms/config-default/tar.gz/$TAG -O /ctsms/config.tar.gz
-  CONFIG_FROM_TAR=1
+  fetch_archive config phoenixctms/config-default
+  tar -xzf "$DOWNLOADS/config.tar.gz" -C "$DOWNLOADS/config" --strip-components 1
 elif [ -n "$TOKEN" ]; then
-  wget -4 --no-verbose --no-check-certificate --header "Authorization: token $TOKEN" --content-disposition https://codeload.github.com/$CONFIG_REPO/tar.gz/$TAG -O /ctsms/config.tar.gz
-  CONFIG_FROM_TAR=1
+  fetch_archive config "$CONFIG_REPO" "$TOKEN"
+  tar -xzf "$DOWNLOADS/config.tar.gz" -C "$DOWNLOADS/config" --strip-components 1
 else
   KEY="${CTSMS_CONFIG_SSH_KEY:-/root/.ssh/ctsms_config_deploy}"
   if [ ! -f "$KEY" ]; then
-    echo "CONFIG_REPO is set without TOKEN, but deploy key not found: $KEY" >&2
-    echo "Run /ctsms/setup-config-deploy-key.sh (as your normal user; it will sudo) and add the public key as a read-only GitHub deploy key, or pass a TOKEN for PAT mode." >&2
-    exit 1
-  fi
-  if ! command -v git >/dev/null 2>&1 || ! command -v ssh >/dev/null 2>&1; then
-    apt-get -q -y -o=Dpkg::Use-Pty=0 install git openssh-client
+    die "CONFIG_REPO is set without TOKEN, but deploy key not found: ${KEY}. Run /ctsms/setup-config-deploy-key.sh (as your normal user; it will sudo) and add the public key as a read-only GitHub deploy key, or pass a TOKEN for PAT mode."
   fi
   require_config_repo_ssh "$KEY"
-  CONFIG_TMP_DIR="$(mktemp -d)"
-  chmod 700 "$CONFIG_TMP_DIR"
   GIT_SSH_COMMAND="ssh -i $KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/root/.ssh/known_hosts" \
-    git clone --depth 1 --branch "$TAG" "git@github.com:${CONFIG_REPO}.git" "$CONFIG_TMP_DIR/ctsms-config"
-  CONFIG_FROM_DIR=1
+    git clone --depth 1 --branch "$TAG" "git@github.com:${CONFIG_REPO}.git" "$DOWNLOADS/config" || die "Could not clone config repo '${CONFIG_REPO}'."
+  rm -rf "$DOWNLOADS/config/.git"
 fi
+
+fetch_archive install-debian phoenixctms/install-debian
+tar -xzf "$DOWNLOADS/install-debian.tar.gz" -C "$INSTALL_FILES" --strip-components 1
+fetch_archive master-data phoenixctms/master-data
+fetch_archive bulk-processor phoenixctms/bulk-processor
+fetch_archive ctsms phoenixctms/ctsms
+
+###the schema scripts of this version: a release has schema-up-<version without dots>.sql (tag 1.9.1: schema-up-191.sql),
+###schema-up-master.sql holds what came after the last of them (both only do what the database does not have yet)
+SCHEMA_UPS=()
+CTSMS_FILES=$(tar -tzf "$DOWNLOADS/ctsms.tar.gz")
+for SCHEMA_UP in "schema-up-${TAG//./}.sql" "schema-up-master.sql"; do
+  if [ "${SCHEMA_UPS[*]:-}" != "$SCHEMA_UP" ] && grep -q "^[^/]*/core/db/${SCHEMA_UP}\$" <<<"$CTSMS_FILES"; then
+    SCHEMA_UPS+=("$SCHEMA_UP")
+  fi
+done
+CTSMS_FILES=
+if [ "${#SCHEMA_UPS[@]}" -eq 0 ]; then
+  die "phoenixctms/ctsms has no schema-up script for '${TAG}'."
+fi
+
+###from here on the host is changed
+UPGRADE_DONE=
+on_exit() {
+  local status=$?
+  if [ "$status" -ne 0 ] && [ -z "$UPGRADE_DONE" ]; then
+    echo "ERROR: the upgrade stopped halfway (exit status $status, see the messages above)." >&2
+    echo "Phoenix CTMS may be down (cron, apache2 and tomcat were stopped). Fix the cause and run the upgrade again." >&2
+    if [ -e "$STAGING/external_files" ] || [ -e "$STAGING/secrets" ]; then
+      echo "external_files and/or secrets are kept in $STAGING. Do not delete it: the next upgrade puts them back." >&2
+    fi
+  fi
+}
+trap on_exit EXIT
+#a config repo's SQL file that failed (the upgrade goes on):
+FAILED_SQL=()
 
 ###stop services
 systemctl stop cron
@@ -290,28 +341,42 @@ fi
 OLD_FILE=
 #tomcat runs the bulk-processor jobs, so its sandbox (ReadWritePaths of the drop-in installed by install.sh) follows the working folders:
 if [ -f /etc/systemd/system/tomcat10.service.d/ctsms.conf ]; then
-  wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/tomcat/ctsms.conf -O /etc/systemd/system/tomcat10.service.d/.ctsms.conf.tmp
+  cp "$INSTALL_FILES/tomcat/ctsms.conf" /etc/systemd/system/tomcat10.service.d/.ctsms.conf.tmp
   chmod 644 /etc/systemd/system/tomcat10.service.d/.ctsms.conf.tmp
   mv -f /etc/systemd/system/tomcat10.service.d/.ctsms.conf.tmp /etc/systemd/system/tomcat10.service.d/ctsms.conf
   systemctl daemon-reload
 fi
 
 ###re-create /ctsms directory with default-config and master-data
-if [ -n "$CONFIG_FROM_TAR" ]; then
-  mv /ctsms/config.tar.gz /tmp/config.tar.gz
-fi
-mv /ctsms/external_files /tmp/external_files/
-# the secrets are kept like the external files (mv keeps owner and modes), in a private staging directory:
-SECRETS_STAGING=
-if [ -d /ctsms/secrets ] && [ ! -L /ctsms/secrets ]; then
-  SECRETS_STAGING=$(mktemp -d /tmp/ctsms-secrets.XXXXXX)
-  mv /ctsms/secrets "$SECRETS_STAGING/secrets"
-  echo "secrets kept in $SECRETS_STAGING/secrets during the upgrade"
-fi
+# $1 external_files or secrets: move it from /ctsms to the staging directory (mv keeps owner and modes)
+stage_directory() {
+  local source="/ctsms/$1" staged="$STAGING/$1"
+  if [ -L "$source" ] || [ ! -d "$source" ]; then
+    if [ -d "$staged" ]; then
+      echo "$1: taken from $staged (kept by an upgrade that did not finish)"
+    fi
+    return
+  fi
+  if [ -d "$staged" ]; then
+    # an earlier run stopped after it had moved the real one here; what is in /ctsms now came from the config repo. Nothing is deleted:
+    local aside="$staged.ctsms.$(date +%Y%m%d%H%M%S)"
+    mv "$source" "$aside"
+    echo "$1: taken from $staged (kept by an upgrade that did not finish); the one in /ctsms was moved to $aside"
+    return
+  fi
+  mv "$source" "$staged"
+}
+stage_directory external_files
+stage_directory secrets
 POM_FILE="/ctsms/build/ctsms/pom.xml"
 UUID=
 if [ -f "$POM_FILE" ]; then
     UUID=$(sed -n "s/^\s*<application\.uuid>\([^<]\+\)<\/application\.uuid>\s*$/\1/p" "$POM_FILE")
+fi
+if [ -n "$UUID" ]; then
+    printf '%s' "$UUID" >"$STAGING/application.uuid"
+elif [ -s "$STAGING/application.uuid" ]; then
+    UUID=$(cat "$STAGING/application.uuid")
 fi
 if [ -z "$UUID" ]; then
     echo "WARN: Valid UUID not found in $POM_FILE. Generating a fresh UUID..." >&2
@@ -319,21 +384,16 @@ if [ -z "$UUID" ]; then
 fi
 rm /ctsms/ -rf
 mkdir /ctsms
-wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/dbtool.sh -O /ctsms/dbtool.sh
+#first, so the upgrade can be started again if this one stops:
+cp "$INSTALL_FILES/update" /ctsms/update
+chmod 755 /ctsms/update
+cp "$INSTALL_FILES/dbtool.sh" /ctsms/dbtool.sh
 chown ctsms:ctsms /ctsms/dbtool.sh
 chmod 755 /ctsms/dbtool.sh
-wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/clearcache.sh -O /ctsms/clearcache.sh
+cp "$INSTALL_FILES/clearcache.sh" /ctsms/clearcache.sh
 chown ctsms:ctsms /ctsms/clearcache.sh
 chmod 755 /ctsms/clearcache.sh
-if [ -n "$CONFIG_FROM_TAR" ]; then
-  mv /tmp/config.tar.gz /ctsms/config.tar.gz
-  tar -zxvf /ctsms/config.tar.gz -C /ctsms --strip-components 1
-  rm /ctsms/config.tar.gz -f
-elif [ -n "$CONFIG_FROM_DIR" ]; then
-  rm -rf "$CONFIG_TMP_DIR/ctsms-config/.git"
-  cp -a "$CONFIG_TMP_DIR/ctsms-config/." /ctsms/
-  rm -rf "$CONFIG_TMP_DIR"
-fi
+cp -a "$DOWNLOADS/config/." /ctsms/
 if [ -f /ctsms/install/environment ]; then
   source /ctsms/install/environment
 fi
@@ -346,23 +406,19 @@ if [ -f /etc/default/tomcat10 ]; then
 else
   sed -r -i "s/^JAVA_OPTS.+/JAVA_OPTS=\"-server -Djava.awt.headless=true --add-opens=java.base\/java.lang=ALL-UNNAMED --add-opens=java.base\/java.util=ALL-UNNAMED --add-opens=java.sql\/java.sql=ALL-UNNAMED -XX:-UseBASE64Intrinsics -Xms$XMS -Xmx$XMX -Xss$XSS -XX:+UseParallelGC -XX:MaxGCPauseMillis=1500 -XX:GCTimeRatio=9 -XX:ReservedCodeCacheSize=$PERM\"/" /etc/default/tomcat9
 fi
-wget -4 --no-verbose --no-check-certificate --content-disposition https://codeload.github.com/phoenixctms/master-data/tar.gz/$TAG -O /ctsms/master-data.tar.gz
 mkdir /ctsms/master_data
-tar -zxvf /ctsms/master-data.tar.gz -C /ctsms/master_data --strip-components 1
-rm /ctsms/master-data.tar.gz -f
+tar -zxvf "$DOWNLOADS/master-data.tar.gz" -C /ctsms/master_data --strip-components 1
 chown ctsms:ctsms /ctsms -R
 chmod 775 /ctsms
-wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/update -O /ctsms/update
-chmod 755 /ctsms/update
-wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/setup-config-deploy-key.sh -O /ctsms/setup-config-deploy-key.sh
+cp "$INSTALL_FILES/setup-config-deploy-key.sh" /ctsms/setup-config-deploy-key.sh
 chmod 755 /ctsms/setup-config-deploy-key.sh
-rm /ctsms/external_files/ -rf
-mv /tmp/external_files /ctsms/
-# only the secrets this upgrade saved:
-if [ -n "$SECRETS_STAGING" ] && [ -d "$SECRETS_STAGING/secrets" ] && [ ! -L "$SECRETS_STAGING/secrets" ]; then
+if [ -d "$STAGING/external_files" ]; then
+  rm /ctsms/external_files/ -rf
+  mv "$STAGING/external_files" /ctsms/external_files
+fi
+if [ -d "$STAGING/secrets" ] && [ ! -L "$STAGING/secrets" ]; then
   rm /ctsms/secrets/ -rf
-  mv "$SECRETS_STAGING/secrets" /ctsms/secrets
-  rmdir "$SECRETS_STAGING"
+  mv "$STAGING/secrets" /ctsms/secrets
 fi
 ###secrets (cron JWTs, passwords): for ctsms and its group (tomcat, and apache for the signup web app), files ctsms:ctsms 0640;
 ###cron/ (JWTs of the cron users), departments/ (site passwords of the account creator) and signup/ (credentials of the
@@ -398,20 +454,15 @@ fi
 ###build phoenix
 mkdir /ctsms/build
 cd /ctsms/build
-# github.com does not answer from this network. codeload is on the same network as raw.githubusercontent.com.
-wget -4 --no-verbose --no-check-certificate --content-disposition https://codeload.github.com/phoenixctms/ctsms/tar.gz/$TAG -O /ctsms/build/ctsms.tar.gz
 mkdir -p /ctsms/build/ctsms
-tar -xzf /ctsms/build/ctsms.tar.gz -C /ctsms/build/ctsms --strip-components 1
-rm -f /ctsms/build/ctsms.tar.gz
+tar -xzf "$DOWNLOADS/ctsms.tar.gz" -C /ctsms/build/ctsms --strip-components 1
 cd /ctsms/build/ctsms
 VERSION=$(grep -oP '<application.version>\K[^<]+' /ctsms/build/ctsms/pom.xml)
 [ -z "$VERSION" ] && { echo "ERROR: Could not read version from pom.xml"; exit 1; }
-if git rev-parse --short HEAD >/dev/null 2>&1; then
-  COMMIT=$(git rev-parse --short HEAD)
-else
-  COMMIT="$TAG"
-fi
-sed -r -i "s/<application.version>([^<]+)<\/application.version>/<application.version>\1 [$COMMIT]<\/application.version>/" /ctsms/build/ctsms/pom.xml
+# the commit the archive was made from (GitHub writes it into the archive), shown with the version:
+COMMIT=$(gzip -dc "$DOWNLOADS/ctsms.tar.gz" 2>/dev/null | git get-tar-commit-id 2>/dev/null | cut -c1-9 || true)
+COMMIT=${COMMIT:-$TAG}
+sed -r -i "s|<application.version>([^<]+)</application.version>|<application.version>\1 [$COMMIT]</application.version>|" /ctsms/build/ctsms/pom.xml
 if [ -z "$UUID" ] || [ "$UUID" = "test" ]; then
   UUID=$(cat /proc/sys/kernel/random/uuid)
 fi
@@ -437,16 +488,22 @@ fi
 if ! dpkg-query -W -f='${Status}' libspreadsheet-parsexlsx-perl 2>/dev/null | grep -q 'install ok installed'; then
   apt-get -q -y -o=Dpkg::Use-Pty=0 install libspreadsheet-parsexlsx-perl
 fi
-sudo -u postgres psql ctsms < /ctsms/build/ctsms/core/db/dbtool.sql
+sudo -u postgres psql -v ON_ERROR_STOP=1 ctsms < /ctsms/build/ctsms/core/db/dbtool.sql
 
-###apply database changes
-sudo -u ctsms psql -U ctsms ctsms < /ctsms/build/ctsms/core/db/schema-up-$TAG.sql
+###apply database changes (an error stops the upgrade: the new version must not run on an old schema)
+for SCHEMA_UP in "${SCHEMA_UPS[@]}"; do
+  echo "Applying $SCHEMA_UP ..."
+  sudo -u ctsms psql -v ON_ERROR_STOP=1 -U ctsms ctsms < "/ctsms/build/ctsms/core/db/$SCHEMA_UP"
+done
 
 ###apply additional database changes from config (optional)
 for sql in /ctsms/install/sql/*.sql; do
   if [ -f "$sql" ]; then
     echo "Applying $sql ..."
-    sudo -u ctsms psql -U ctsms ctsms < "$sql"
+    if ! sudo -u ctsms psql -v ON_ERROR_STOP=1 -U ctsms ctsms < "$sql"; then
+      FAILED_SQL+=("$sql")
+      echo "WARNING: $sql failed (see above), the upgrade goes on." >&2
+    fi
   fi
 done
 
@@ -465,23 +522,21 @@ else
 fi
 
 ###update bulk-processor
-wget -4 --no-verbose --no-check-certificate --content-disposition https://codeload.github.com/phoenixctms/bulk-processor/tar.gz/$TAG -O /ctsms/bulk-processor.tar.gz
 mkdir -p /ctsms/bulk_processor
-tar -zxvf /ctsms/bulk-processor.tar.gz -C /ctsms/bulk_processor --strip-components 1
+tar -zxvf "$DOWNLOADS/bulk-processor.tar.gz" -C /ctsms/bulk_processor --strip-components 1
 perl /ctsms/bulk_processor/CTSMS/BulkProcessor/Projects/WebApps/minify.pl --folder=/ctsms/bulk_processor/CTSMS/BulkProcessor/Projects/WebApps/Signup
 chown ctsms:ctsms /ctsms/bulk_processor -R
 chmod 755 /ctsms/bulk_processor -R
-rm /ctsms/bulk-processor.tar.gz -f
-wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/ecrfdataexport.sh -O /ctsms/ecrfdataexport.sh
+cp "$INSTALL_FILES/ecrfdataexport.sh" /ctsms/ecrfdataexport.sh
 chown ctsms:ctsms /ctsms/ecrfdataexport.sh
 chmod 755 /ctsms/ecrfdataexport.sh
-wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/ecrfdataimport.sh -O /ctsms/ecrfdataimport.sh
+cp "$INSTALL_FILES/ecrfdataimport.sh" /ctsms/ecrfdataimport.sh
 chown ctsms:ctsms /ctsms/ecrfdataimport.sh
 chmod 755 /ctsms/ecrfdataimport.sh
-wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/inquirydataexport.sh -O /ctsms/inquirydataexport.sh
+cp "$INSTALL_FILES/inquirydataexport.sh" /ctsms/inquirydataexport.sh
 chown ctsms:ctsms /ctsms/inquirydataexport.sh
 chmod 755 /ctsms/inquirydataexport.sh
-wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/inquirydataimport.sh -O /ctsms/inquirydataimport.sh
+cp "$INSTALL_FILES/inquirydataimport.sh" /ctsms/inquirydataimport.sh
 chown ctsms:ctsms /ctsms/inquirydataimport.sh
 chmod 755 /ctsms/inquirydataimport.sh
 
@@ -542,7 +597,7 @@ chmod +rwx /ctsms/install/install_cron.sh
 /ctsms/install/install_cron.sh
 
 ###setup logrotate (on every upgrade, so a changed log path reaches existing installs)
-wget -4 --no-verbose --no-check-certificate https://raw.githubusercontent.com/phoenixctms/install-debian/$TAG/logrotate/ctsms -O /etc/logrotate.d/ctsms
+cp "$INSTALL_FILES/logrotate/ctsms" /etc/logrotate.d/ctsms
 chown root:root /etc/logrotate.d/ctsms
 chmod 644 /etc/logrotate.d/ctsms
 
@@ -588,3 +643,10 @@ fi
 systemctl start apache2
 #systemctl start cron
 echo "Phoenix CTMS $VERSION [$COMMIT] update finished."
+UPGRADE_DONE=1
+rm -rf "$DOWNLOADS" "$STAGING/application.uuid"
+rmdir "$STAGING" 2>/dev/null || echo "Kept in $STAGING: $(ls -A "$STAGING" | tr '\n' ' ')"
+if [ "${#FAILED_SQL[@]}" -gt 0 ]; then
+  echo "WARNING: these SQL files of the config repo failed (see above): ${FAILED_SQL[*]}" >&2
+  exit 1
+fi
