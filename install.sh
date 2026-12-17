@@ -433,7 +433,7 @@ sudo -u postgres psql postgres -c "CREATE USER ctsms WITH PASSWORD '$DATABASE_PA
 chown ctsms:ctsms /ctsms/secrets/database_password
 chmod 640 /ctsms/secrets/database_password
 unset DATABASE_PASSWORD
-sudo -u postgres psql postgres -c "CREATE DATABASE ctsms;"
+sudo -u postgres psql postgres -c "CREATE DATABASE ctsms ENCODING 'UTF8' TEMPLATE template0;"
 sudo -u postgres psql postgres -c "GRANT ALL PRIVILEGES ON DATABASE ctsms to ctsms;"
 sudo -u postgres psql postgres -c "ALTER DATABASE ctsms OWNER TO ctsms;"
 sudo -u postgres psql -v ON_ERROR_STOP=1 ctsms < /ctsms/build/ctsms/core/db/dbtool.sql
