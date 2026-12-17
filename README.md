@@ -14,10 +14,14 @@ TAG  [CONFIG_REPO]  [TOKEN]
 | Args | Config source |
 |------|----------------|
 | *(none / no CONFIG_REPO)* | Public `phoenixctms/config-default` |
-| `CONFIG_REPO` + `TOKEN` | Private repo via GitHub PAT (`wget` + `Authorization: token …`) |
+| `CONFIG_REPO` + `TOKEN` | Private repo via GitHub PAT. Pass `-` to be asked for it: a token on the command line is visible to every user of the host (`ps`) and stays in the shell history |
 | `CONFIG_REPO` only | Private repo via read-only SSH **deploy key** |
 
 Passing a `TOKEN` always uses PAT mode.
+
+### Certificates
+
+The downloads check the certificates of GitHub. If `update` reports that a certificate cannot be verified, the CA certificates of the host are outdated (`apt-get install --reinstall ca-certificates`), or a proxy replaces them: add its CA to `/usr/local/share/ca-certificates` and run `update-ca-certificates`.
 
 ### Deploy key setup
 
@@ -26,7 +30,7 @@ Passing a `TOKEN` always uses PAT mode.
 On an existing host, one PAT update ships the script:
 
 ```bash
-/ctsms/update master OWNER/config-repo ghp_...
+/ctsms/update master OWNER/config-repo -
 /ctsms/setup-config-deploy-key.sh
 ```
 
