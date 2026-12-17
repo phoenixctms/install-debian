@@ -15,6 +15,15 @@ TOKEN=
 TAG=${1:-master}
 CONFIG_REPO=${2:-}
 TOKEN=${3:-}
+if [ "$TOKEN" = "-" ]; then
+  # asked for, so it is on no command line (ps, shell history)
+  read -r -s -p "GitHub token: " TOKEN
+  echo
+  if [ -z "$TOKEN" ]; then
+    echo "ERROR: No token entered." >&2
+    exit 1
+  fi
+fi
 
 XMS=2048m
 XMX=4096m
@@ -51,16 +60,16 @@ urlencode_ref() {
 # raw.githubusercontent.com answers here; github.com and api.github.com do not.
 # wget's exit status is authoritative: a quiet wgetrc, or a progress line split by
 # terminal control sequences, can omit the "200" this used to scrape. -4 matches the
-# IPv4 path that already works. --no-check-certificate matches the other downloads.
+# IPv4 path that already works.
 HTTP_STATUS_DETAIL=
 http_status() {
   local url="$1"
   local token="${2:-}"
   local err parsed code status=0
   if [ -n "$token" ]; then
-    err=$(wget -4 -v --timeout=30 --tries=2 --no-check-certificate --server-response --output-document=/dev/null --header "Authorization: token ${token}" "$url" 2>&1) || status=$?
+    err=$(wget_with_token "$token" -4 -v --timeout=30 --tries=2 --server-response --output-document=/dev/null "$url" 2>&1) || status=$?
   else
-    err=$(wget -4 -v --timeout=30 --tries=2 --no-check-certificate --server-response --output-document=/dev/null "$url" 2>&1) || status=$?
+    err=$(wget -4 -v --timeout=30 --tries=2 --server-response --output-document=/dev/null "$url" 2>&1) || status=$?
   fi
   err=$(printf '%s\n' "$err" | tr -d '\r')
   parsed=$(printf '%s\n' "$err" | sed -n 's/.*HTTP\/[0-9.][0-9.]*[[:space:]]*\([0-9][0-9][0-9]\).*/\1/p' | tail -n 1)
@@ -83,6 +92,19 @@ http_status() {
   else
     HTTP_STATUS_DETAIL=
   fi
+}
+
+# wget for a request with the token ($1). A --header argument would be visible to every user (ps), so the header is in a
+# settings file only root can read, which wget gets in place of ~/.wgetrc.
+wget_with_token() {
+  local token="$1" wgetrc status=0
+  shift
+  wgetrc=$(mktemp)
+  cat ~/.wgetrc >"$wgetrc" 2>/dev/null || true
+  printf 'header = Authorization: token %s\n' "$token" >>"$wgetrc"
+  wget --config="$wgetrc" "$@" || status=$?
+  rm -f "$wgetrc"
+  return $status
 }
 
 # $1 status, $2 what was checked, $3 message when the object is missing
@@ -227,7 +249,7 @@ apt-get -q -o=Dpkg::Use-Pty=0 update
 #apt-get -q -y -o=Dpkg::Use-Pty=0 install open-vm-tools
 #apt-get -q -y -o=Dpkg::Use-Pty=0 install net-tools
 #apt-get -q -y -o=Dpkg::Use-Pty=0 install mc htop pg_activity
-apt-get -q -y -o=Dpkg::Use-Pty=0 install sudo wget curl lsb-release gnupg
+apt-get -q -y -o=Dpkg::Use-Pty=0 install sudo wget ca-certificates curl lsb-release gnupg
 
 ###verify branch and config repo before creating users or fetching sources
 require_upgrade_sources
@@ -249,9 +271,9 @@ fetch_archive() {
   local url="https://codeload.github.com/$2/tar.gz/$TAG"
   echo "Downloading $2 ($TAG) ..."
   if [ -n "${3:-}" ]; then
-    wget -4 --no-verbose --no-check-certificate --header "Authorization: token $3" -O "$file" "$url" || die "Could not download ${url}."
+    wget_with_token "$3" -4 --no-verbose -O "$file" "$url" || die "Could not download ${url}."
   else
-    wget -4 --no-verbose --no-check-certificate -O "$file" "$url" || die "Could not download ${url}."
+    wget -4 --no-verbose -O "$file" "$url" || die "Could not download ${url}."
   fi
   tar -tzf "$file" >/dev/null || die "The archive of $2 is damaged (${url})."
 }
