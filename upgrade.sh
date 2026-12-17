@@ -497,15 +497,19 @@ for SCHEMA_UP in "${SCHEMA_UPS[@]}"; do
 done
 
 ###apply additional database changes from config (optional)
-for sql in /ctsms/install/sql/*.sql; do
-  if [ -f "$sql" ]; then
-    echo "Applying $sql ..."
-    if ! sudo -u ctsms psql -v ON_ERROR_STOP=1 -U ctsms ctsms < "$sql"; then
-      FAILED_SQL+=("$sql")
-      echo "WARNING: $sql failed (see above), the upgrade goes on." >&2
+apply_config_sql() {
+  local sql
+  for sql in /ctsms/install/sql/*.sql; do
+    if [ -f "$sql" ]; then
+      echo "Applying $sql ..."
+      if ! sudo -u ctsms psql -v ON_ERROR_STOP=1 -U ctsms ctsms < "$sql"; then
+        FAILED_SQL+=("$sql")
+        echo "WARNING: $sql failed (see above), the upgrade goes on." >&2
+      fi
     fi
-  fi
-done
+  done
+}
+apply_config_sql
 
 ###deploy .war
 if [ -f /etc/default/tomcat10 ]; then
@@ -555,6 +559,7 @@ sudo -u ctsms /ctsms/dbtool.sh -imifv /ctsms/master_data/mime.types -e ISO-8859-
 cron_option_value() {
   printf '%s\n' "$2" | awk -v OPT="$1" '{ for (i = 1; i <= NF; i++) if ($i == OPT && i < NF) { v = $(i + 1); q = substr(v, 1, 1); if (q == "\"" || q == "'\''") { while (length(v) < 2 || substr(v, length(v), 1) != q) { if (i + 2 > NF) break; i++; v = v " " $(i + 1) } v = substr(v, 2, length(v) - 2) } print v; exit } }'
 }
+CRON_LOGIN_STORED=
 for CRON_FILE in /etc/cron.d/*; do
   SITE=$(basename "$CRON_FILE")
   if [ "$SITE" = "ctsms" ] || [ ! -f "$CRON_FILE" ]; then
@@ -578,6 +583,7 @@ for CRON_FILE in /etc/cron.d/*; do
   if printf '%s\n' "$CRON_PASSWORD" | sudo -u ctsms /ctsms/dbtool.sh -cjwt "cron/$SITE" -u "$CRON_USER" >/dev/null 2>&1; then
     echo "$CRON_FILE: JWT of cron user $CRON_USER stored as secret cron/$SITE, file removed"
     rm -f "$CRON_FILE"
+    CRON_LOGIN_STORED=1
   elif [ -f "/ctsms/secrets/cron/$SITE" ]; then
     #a secret of the site exists already (e.g. from an earlier upgrade): the job dispatcher runs the site with it, so the file
     #is disabled (cron ignores file names with a dot), not run beside it:
@@ -591,6 +597,11 @@ CRON_USER=
 CRON_PASSWORD=
 #the JWT secrets stored above are read and updated by tomcat through the group:
 find /ctsms/secrets/cron -type f -exec chgrp ctsms {} + -exec chmod 640 {} +
+
+#the config creates the site jobs of a site only once its login is stored:
+if [ -n "$CRON_LOGIN_STORED" ]; then
+  apply_config_sql
+fi
 
 ###setup cron
 chmod +rwx /ctsms/install/install_cron.sh
