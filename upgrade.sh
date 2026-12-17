@@ -348,16 +348,17 @@ if [ -f /etc/systemd/system/tomcat10.service.d/ctsms.conf ]; then
 fi
 
 ###re-create /ctsms directory with default-config and master-data
-# $1 external_files or secrets: move it from /ctsms to the staging directory (mv keeps owner and modes)
+# $1 external_files or secrets: move it from /ctsms to the staging directory (mv keeps owner and modes; a
+# symlink to a directory elsewhere is moved as the link)
 stage_directory() {
   local source="/ctsms/$1" staged="$STAGING/$1"
-  if [ -L "$source" ] || [ ! -d "$source" ]; then
-    if [ -d "$staged" ]; then
+  if [ ! -L "$source" ] && [ ! -d "$source" ]; then
+    if [ -L "$staged" ] || [ -d "$staged" ]; then
       echo "$1: taken from $staged (kept by an upgrade that did not finish)"
     fi
     return
   fi
-  if [ -d "$staged" ]; then
+  if [ -L "$staged" ] || [ -d "$staged" ]; then
     # an earlier run stopped after it had moved the real one here; what is in /ctsms now came from the config repo. Nothing is deleted:
     local aside="$staged.ctsms.$(date +%Y%m%d%H%M%S)"
     mv "$source" "$aside"
@@ -370,13 +371,14 @@ stage_directory external_files
 stage_directory secrets
 POM_FILE="/ctsms/build/ctsms/pom.xml"
 UUID=
-if [ -f "$POM_FILE" ]; then
-    UUID=$(sed -n "s/^\s*<application\.uuid>\([^<]\+\)<\/application\.uuid>\s*$/\1/p" "$POM_FILE")
-fi
-if [ -n "$UUID" ]; then
-    printf '%s' "$UUID" >"$STAGING/application.uuid"
-elif [ -s "$STAGING/application.uuid" ]; then
+# the one kept by an upgrade that did not finish comes first: the pom.xml may be a new one already, with a placeholder
+if [ -s "$STAGING/application.uuid" ]; then
     UUID=$(cat "$STAGING/application.uuid")
+elif [ -f "$POM_FILE" ]; then
+    UUID=$(sed -n "s/^\s*<application\.uuid>\([^<]\+\)<\/application\.uuid>\s*$/\1/p" "$POM_FILE")
+    if [ -n "$UUID" ]; then
+        printf '%s' "$UUID" >"$STAGING/application.uuid"
+    fi
 fi
 if [ -z "$UUID" ]; then
     echo "WARN: Valid UUID not found in $POM_FILE. Generating a fresh UUID..." >&2
@@ -412,12 +414,12 @@ chown ctsms:ctsms /ctsms -R
 chmod 775 /ctsms
 cp "$INSTALL_FILES/setup-config-deploy-key.sh" /ctsms/setup-config-deploy-key.sh
 chmod 755 /ctsms/setup-config-deploy-key.sh
-if [ -d "$STAGING/external_files" ]; then
-  rm /ctsms/external_files/ -rf
+if [ -L "$STAGING/external_files" ] || [ -d "$STAGING/external_files" ]; then
+  rm -rf /ctsms/external_files
   mv "$STAGING/external_files" /ctsms/external_files
 fi
-if [ -d "$STAGING/secrets" ] && [ ! -L "$STAGING/secrets" ]; then
-  rm /ctsms/secrets/ -rf
+if [ -L "$STAGING/secrets" ] || [ -d "$STAGING/secrets" ]; then
+  rm -rf /ctsms/secrets
   mv "$STAGING/secrets" /ctsms/secrets
 fi
 ###secrets (cron JWTs, passwords): for ctsms and its group (tomcat, and apache for the signup web app), files ctsms:ctsms 0640;
