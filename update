@@ -144,4 +144,6 @@ fi
 chmod 744 ~/upgrade.sh
 
 sudo ~/upgrade.sh "$@" 2>&1 | sudo tee -a "$LOG"
+STATUS=${PIPESTATUS[0]}
 echo "Upgrade log: $LOG"
+exit "$STATUS"
