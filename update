@@ -72,7 +72,7 @@ HTTP_STATUS_DETAIL=
 http_status() {
   local url="$1"
   local err parsed code status=0
-  err=$(wget -4 -v --timeout=30 --tries=2 --no-check-certificate --server-response --output-document=/dev/null "$url" 2>&1) || status=$?
+  err=$(wget -4 -v --timeout=30 --tries=2 --server-response --output-document=/dev/null "$url" 2>&1) || status=$?
   err=$(printf '%s\n' "$err" | tr -d '\r')
   parsed=$(printf '%s\n' "$err" | sed -n 's/.*HTTP\/[0-9.][0-9.]*[[:space:]]*\([0-9][0-9][0-9]\).*/\1/p' | tail -n 1)
   if [ -z "$parsed" ]; then
@@ -137,7 +137,7 @@ TAG_URL=$(urlencode_ref "$TAG")
 echo "Verifying branch or tag '${TAG}' in phoenixctms/install-debian ..." | sudo tee -a "$LOG"
 require_github_ref "phoenixctms/install-debian" "$TAG"
 
-if ! wget -4 -q --no-check-certificate -O ~/upgrade.sh "https://raw.githubusercontent.com/phoenixctms/install-debian/${TAG_URL}/upgrade.sh"; then
+if ! wget -4 -q -O ~/upgrade.sh "https://raw.githubusercontent.com/phoenixctms/install-debian/${TAG_URL}/upgrade.sh"; then
   rm -f ~/upgrade.sh
   die "Could not download upgrade.sh for branch or tag '${TAG}' from phoenixctms/install-debian."
 fi
