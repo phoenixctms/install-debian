@@ -627,6 +627,12 @@ if [ -n "$CRON_LOGIN_STORED" ]; then
   apply_config_sql
 fi
 
+###settings of this host in the config files, which the upgrade replaced by the original ones (optional)
+if [ -f /ctsms/install/local_settings.sh ]; then
+  chmod +rwx /ctsms/install/local_settings.sh
+  /ctsms/install/local_settings.sh
+fi
+
 ###setup cron
 chmod +rwx /ctsms/install/install_cron.sh
 /ctsms/install/install_cron.sh
