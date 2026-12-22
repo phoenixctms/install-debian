@@ -572,6 +572,12 @@ chmod 755 /ctsms/inquirydataimport.sh
 sudo -u ctsms /ctsms/dbtool.sh -icp /ctsms/master_data/criterion_property_definitions.csv
 sudo -u ctsms /ctsms/dbtool.sh -ipd /ctsms/master_data/permission_definitions.csv
 sudo -u ctsms /ctsms/dbtool.sh -imifv /ctsms/master_data/mime.types -e ISO-8859-1
+
+###password key derivation (ctsms 1.9.1, crypto version): the site keys, the private keys and the passwords of the users are
+###stored with the current derivation, for every site whose password is in the secret store (departments/<site>). A site
+###without that secret is only listed: the password of a user there is stored again when the user logs in. A second run
+###changes nothing, and everything stays readable if it fails: the upgrade goes on.
+sudo -u ctsms /ctsms/dbtool.sh -ucv || echo "WARNING: dbtool.sh -ucv failed (see above), the upgrade goes on. Run 'sudo -u ctsms /ctsms/dbtool.sh -ucv' again later." >&2
 /ctsms/clearcache.sh
 
 ###per-site cron files -> secret store and site jobs (ctsms 1.9.1 department module):
