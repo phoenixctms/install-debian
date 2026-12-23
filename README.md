@@ -19,6 +19,16 @@ TAG  [CONFIG_REPO]  [TOKEN]
 
 Passing a `TOKEN` always uses PAT mode.
 
+### Upgrade with steps by hand (`--maintenance`)
+
+```bash
+/ctsms/update master OWNER/config-repo --maintenance
+```
+
+The upgrade runs as usual, but leaves out `dbtool.sh -ucv` and ends with Tomcat, Apache and cron stopped, so nobody can log in and no job runs until you start them. It prints the steps that are left, in their order. Do not reboot meanwhile: that starts the services.
+
+Use it if something has to be checked before `-ucv`, e.g. the signatures (`dbtool.sh -vs`): `-ucv` recreates them, and stores keys, passwords and encrypted values again. Take a backup of the database and of `/ctsms/secrets` first, the upgrade does not make one. The option is for upgrades only, `install.sh` does not know it.
+
 ### Certificates
 
 The downloads check the certificates of GitHub. If `update` reports that a certificate cannot be verified, the CA certificates of the host are outdated (`apt-get install --reinstall ca-certificates`), or a proxy replaces them: add its CA to `/usr/local/share/ca-certificates` and run `update-ca-certificates`.

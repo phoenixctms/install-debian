@@ -1,9 +1,25 @@
 #!/bin/bash
 
-TAG=master
-if [[ "$1" != "" ]]; then
-    TAG="$1"
-fi
+# options (--maintenance, see upgrade.sh) may stand anywhere, the first other argument is the tag:
+TAG=
+TAG_GIVEN=
+MAINTENANCE=
+for ARG in "$@"; do
+  case "$ARG" in
+    --maintenance) MAINTENANCE=1 ;;
+    --*)
+      echo "ERROR: Unknown option '${ARG}'." >&2
+      exit 1
+      ;;
+    *)
+      if [ -z "$TAG_GIVEN" ]; then
+        TAG="$ARG"
+        TAG_GIVEN=1
+      fi
+      ;;
+  esac
+done
+TAG="${TAG:-master}"
 
 # An SSH disconnect kills a foreground upgrade. Re-enter under tmux first.
 if [ -z "${TMUX:-}" ]; then
@@ -140,6 +156,11 @@ require_github_ref "phoenixctms/install-debian" "$TAG"
 if ! wget -4 -q -O ~/upgrade.sh "https://raw.githubusercontent.com/phoenixctms/install-debian/${TAG_URL}/upgrade.sh"; then
   rm -f ~/upgrade.sh
   die "Could not download upgrade.sh for branch or tag '${TAG}' from phoenixctms/install-debian."
+fi
+# an older upgrade.sh does not know the option: it would ignore it, and start the services and run dbtool.sh -ucv
+if [ -n "$MAINTENANCE" ] && ! grep -q '^ *--maintenance) MAINTENANCE=1 ;;' ~/upgrade.sh; then
+  rm -f ~/upgrade.sh
+  die "upgrade.sh of '${TAG}' does not support --maintenance."
 fi
 chmod 744 ~/upgrade.sh
 

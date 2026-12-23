@@ -11,7 +11,22 @@ TAG=master
 CONFIG_REPO=
 TOKEN=
 
-###read args
+###read args: options may stand anywhere, what is left is TAG CONFIG_REPO TOKEN
+#--maintenance: the services stay stopped and dbtool.sh -ucv is left out, for an upgrade with steps by hand before the system
+#is used again (e.g. to check the signatures before -ucv stores them again)
+MAINTENANCE=
+ARGS=()
+for ARG in "$@"; do
+  case "$ARG" in
+    --maintenance) MAINTENANCE=1 ;;
+    --*)
+      echo "ERROR: Unknown option '${ARG}'." >&2
+      exit 1
+      ;;
+    *) ARGS+=("$ARG") ;;
+  esac
+done
+set -- "${ARGS[@]}"
 TAG=${1:-master}
 CONFIG_REPO=${2:-}
 TOKEN=${3:-}
@@ -318,6 +333,10 @@ UPGRADE_DONE=
 on_exit() {
   local status=$?
   if [ "$status" -ne 0 ] && [ -z "$UPGRADE_DONE" ]; then
+    if [ -n "$MAINTENANCE" ]; then
+      # it may have been started for the imports already, and nobody may log in
+      systemctl stop tomcat10 2>/dev/null || systemctl stop tomcat9 2>/dev/null || true
+    fi
     echo "ERROR: the upgrade stopped halfway (exit status $status, see the messages above)." >&2
     echo "Phoenix CTMS may be down (cron, apache2 and tomcat were stopped). Fix the cause and run the upgrade again." >&2
     if [ -e "$STAGING/external_files" ] || [ -e "$STAGING/secrets" ]; then
@@ -577,8 +596,12 @@ sudo -u ctsms /ctsms/dbtool.sh -imifv /ctsms/master_data/mime.types -e ISO-8859-
 ###stored with the current derivation, for every site whose password is in the secret store (departments/<site>). A site
 ###without that secret is only listed: the password of a user there is stored again when the user logs in. A second run
 ###changes nothing, and everything stays readable if it fails: the upgrade goes on.
-sudo -u ctsms /ctsms/dbtool.sh -ucv || echo "WARNING: dbtool.sh -ucv failed (see above), the upgrade goes on. Run 'sudo -u ctsms /ctsms/dbtool.sh -ucv' again later." >&2
-/ctsms/clearcache.sh
+if [ -z "$MAINTENANCE" ]; then
+  sudo -u ctsms /ctsms/dbtool.sh -ucv || echo "WARNING: dbtool.sh -ucv failed (see above), the upgrade goes on. Run 'sudo -u ctsms /ctsms/dbtool.sh -ucv' again later." >&2
+  /ctsms/clearcache.sh
+else
+  echo "dbtool.sh -ucv is left out (--maintenance)."
+fi
 
 ###per-site cron files -> secret store and site jobs (ctsms 1.9.1 department module):
 #the per-site cron files ran dbtool with the password of the site's cron user. The cron user's JWT is stored as
@@ -639,9 +662,11 @@ if [ -f /ctsms/install/local_settings.sh ]; then
   /ctsms/install/local_settings.sh
 fi
 
-###setup cron
+###setup cron (the script of the config also starts cron, so with --maintenance it is run by hand at the end)
 chmod +rwx /ctsms/install/install_cron.sh
-/ctsms/install/install_cron.sh
+if [ -z "$MAINTENANCE" ]; then
+  /ctsms/install/install_cron.sh
+fi
 
 ###setup logrotate (on every upgrade, so a changed log path reaches existing installs)
 cp "$INSTALL_FILES/logrotate/ctsms" /etc/logrotate.d/ctsms
@@ -683,13 +708,26 @@ fi
 
 ###ready (restart: the running tomcat was started before the permissions were updated)
 if [ -f /etc/default/tomcat10 ]; then
-  systemctl restart tomcat10
+  TOMCAT=tomcat10
 else
-  systemctl restart tomcat9
+  TOMCAT=tomcat9
 fi
-systemctl start apache2
-#systemctl start cron
-echo "Phoenix CTMS $VERSION [$COMMIT] update finished."
+if [ -z "$MAINTENANCE" ]; then
+  systemctl restart $TOMCAT
+  systemctl start apache2
+  #systemctl start cron
+  echo "Phoenix CTMS $VERSION [$COMMIT] update finished."
+else
+  #dbtool.sh needs the unpacked web application only, not a running tomcat
+  systemctl stop $TOMCAT
+  echo "Phoenix CTMS $VERSION [$COMMIT] update finished, the system is kept DOWN (--maintenance)."
+  echo "$TOMCAT, apache2 and cron are stopped (do not reboot, that starts them). Left to do, in this order:"
+  echo "  sudo -u ctsms /ctsms/dbtool.sh -vs    (optional: lists the signatures -ucv leaves or cannot recreate)"
+  echo "  sudo -u ctsms /ctsms/dbtool.sh -ucv   (nobody may log in before it ended without an error)"
+  echo "  sudo systemctl start $TOMCAT"
+  echo "  sudo systemctl start apache2"
+  echo "  sudo /ctsms/install/install_cron.sh   (installs the cron files and starts cron)"
+fi
 UPGRADE_DONE=1
 rm -rf "$DOWNLOADS" "$STAGING/application.uuid"
 rmdir "$STAGING" 2>/dev/null || echo "Kept in $STAGING: $(ls -A "$STAGING" | tr '\n' ' ')"
