@@ -1,9 +1,13 @@
 #!/bin/bash
 
+# options (--maintenance, see upgrade.sh) may stand anywhere, the first other argument is the tag:
 TAG=master
-if [[ "$1" != "" ]]; then
-    TAG="$1"
-fi
+for ARG in "$@"; do
+  if [[ "$ARG" != --* ]]; then
+    TAG="${ARG:-master}"
+    break
+  fi
+done
 
 # An SSH disconnect kills a foreground upgrade. Re-enter under tmux first.
 if [ -z "${TMUX:-}" ]; then
