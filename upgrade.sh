@@ -333,6 +333,10 @@ UPGRADE_DONE=
 on_exit() {
   local status=$?
   if [ "$status" -ne 0 ] && [ -z "$UPGRADE_DONE" ]; then
+    if [ -n "$MAINTENANCE" ]; then
+      # it may have been started for the imports already, and nobody may log in
+      systemctl stop tomcat10 2>/dev/null || systemctl stop tomcat9 2>/dev/null || true
+    fi
     echo "ERROR: the upgrade stopped halfway (exit status $status, see the messages above)." >&2
     echo "Phoenix CTMS may be down (cron, apache2 and tomcat were stopped). Fix the cause and run the upgrade again." >&2
     if [ -e "$STAGING/external_files" ] || [ -e "$STAGING/secrets" ]; then
