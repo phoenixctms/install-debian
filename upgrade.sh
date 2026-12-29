@@ -519,8 +519,14 @@ if [ ! -f /ctsms/build/ctsms/web/target/ctsms-$VERSION.war ]; then
   echo "ERROR: Build failed, aborting."
   exit 1
 fi
-mvn -f core/pom.xml org.andromda.maven.plugins:andromdapp-maven-plugin:schema -Dtasks=create --no-transfer-progress -c
-mvn -f core/pom.xml org.andromda.maven.plugins:andromdapp-maven-plugin:schema -Dtasks=drop --no-transfer-progress -c
+###schema-create.sql and schema-drop.sql from the mappings of this version
+if grep -q '<id>schema-scripts</id>' core/pom.xml; then
+  mvn -f core/pom.xml exec:java@schema-scripts --no-transfer-progress -c
+else
+  # versions before the schema-scripts call
+  mvn -f core/pom.xml org.andromda.maven.plugins:andromdapp-maven-plugin:schema -Dtasks=create --no-transfer-progress -c
+  mvn -f core/pom.xml org.andromda.maven.plugins:andromdapp-maven-plugin:schema -Dtasks=drop --no-transfer-progress -c
+fi
 
 ###install or remove packages
 #apt-get -q -y -o=Dpkg::Use-Pty=0 install postgresql-plperl-17
