@@ -27,7 +27,7 @@ fi
 
 XMS=2048m
 XMX=4096m
-XSS=512k
+XSS=1m
 PERM=256m
 
 ABORT_NOTE="Aborting the install."
