@@ -314,21 +314,44 @@ fetch_archive master-data phoenixctms/master-data
 fetch_archive bulk-processor phoenixctms/bulk-processor
 fetch_archive ctsms phoenixctms/ctsms
 
-###the schema scripts of this version: a release has schema-up-<version without dots>.sql (tag 1.9.1: schema-up-191.sql),
-###schema-up-master.sql holds what came after the last of them (both only do what the database does not have yet)
+###the schema scripts of this version: each release has schema-up-<version without dots>.sql (1.9.1: schema-up-191.sql) with
+###the steps that came with it, schema-up-master.sql holds what came after the last release. All of them are applied, in
+###the order of their steps, so a database that is more than one release behind gets every step. A step only runs when the
+###database does not have it yet (if get_database_version() < '<step>'). The scripts of the releases before 1.9.0 have no
+###such check and would run again on every upgrade, so they are left out: a database that old is upgraded to 1.8.1 by
+###hand first.
 SCHEMA_UPS=()
-CTSMS_FILES=$(tar -tzf "$DOWNLOADS/ctsms.tar.gz")
-for SCHEMA_UP in "schema-up-${TAG//./}.sql" "schema-up-master.sql"; do
-  if [ "${SCHEMA_UPS[*]:-}" != "$SCHEMA_UP" ] && grep -q "^[^/]*/core/db/${SCHEMA_UP}\$" <<<"$CTSMS_FILES"; then
+SCHEMA_UPS_SKIPPED=()
+SCHEMA_UP_ORDER=
+while IFS= read -r SCHEMA_UP_PATH; do
+  SCHEMA_UP=${SCHEMA_UP_PATH##*/}
+  SCHEMA_UP_SQL=$(tar -xzOf "$DOWNLOADS/ctsms.tar.gz" "$SCHEMA_UP_PATH") || die "Could not read core/db/${SCHEMA_UP} of phoenixctms/ctsms."
+  #the first step of the script; an empty script (schema-up-master.sql right after a release) comes last
+  SCHEMA_UP_STEP=$(grep -o -E "get_database_version\(\) *< *'[0-9]+'" <<<"$SCHEMA_UP_SQL" | head -n 1 | grep -o -E '[0-9]+' || true)
+  if [ -n "$SCHEMA_UP_STEP" ]; then
+    SCHEMA_UP_ORDER+="$SCHEMA_UP_STEP $SCHEMA_UP"$'\n'
+  elif [ -z "${SCHEMA_UP_SQL//[[:space:]]/}" ]; then
+    SCHEMA_UP_ORDER+="~ $SCHEMA_UP"$'\n'
+  else
+    SCHEMA_UPS_SKIPPED+=("$SCHEMA_UP")
+  fi
+done < <(tar -tzf "$DOWNLOADS/ctsms.tar.gz" | grep -E '^[^/]*/core/db/schema-up-[^/]+\.sql$' || true)
+while IFS=' ' read -r SCHEMA_UP_STEP SCHEMA_UP; do
+  if [ -n "$SCHEMA_UP" ]; then
     SCHEMA_UPS+=("$SCHEMA_UP")
   fi
-done
-CTSMS_FILES=
+done < <(LC_ALL=C sort <<<"$SCHEMA_UP_ORDER")
+SCHEMA_UP_SQL=
 if [ "${#SCHEMA_UPS[@]}" -eq 0 ]; then
   die "phoenixctms/ctsms has no schema-up script for '${TAG}'."
 fi
+echo "Schema scripts to apply: ${SCHEMA_UPS[*]}"
+if [ "${#SCHEMA_UPS_SKIPPED[@]}" -gt 0 ]; then
+  echo "Left out (no check of the database version, releases before 1.9.0): ${SCHEMA_UPS_SKIPPED[*]}"
+fi
 
 ###from here on the host is changed
+ABORT_NOTE=
 UPGRADE_DONE=
 on_exit() {
   local status=$?
@@ -356,6 +379,31 @@ if [ -f /etc/default/tomcat10 ]; then
 else
   systemctl stop tomcat9
 fi
+###stopping cron and tomcat does not end the dbtool runs they started (job dispatcher, jobs from the Jobs tab). A run that
+###goes on while /ctsms and the database are changed fails or works with half of the old version, so they finish first.
+DBTOOL_RUNNING='org\.phoenixctms\.ctsms\.executable\.DBTool'
+DBTOOL_WAITED=0
+while pgrep -f "$DBTOOL_RUNNING" >/dev/null; do
+  if [ "$DBTOOL_WAITED" -eq 0 ]; then
+    echo "Waiting for running dbtool jobs to finish:"
+    pgrep -f "$DBTOOL_RUNNING" | tr '\n' ' ' || true
+    echo
+  fi
+  if [ "$DBTOOL_WAITED" -ge "${DBTOOL_WAIT_MAX:-3600}" ]; then
+    #nothing in /ctsms or the database was changed yet
+    if [ -f /etc/default/tomcat10 ]; then
+      systemctl start tomcat10
+    else
+      systemctl start tomcat9
+    fi
+    systemctl start apache2
+    systemctl start cron
+    UPGRADE_DONE=1
+    die "dbtool jobs are still running after ${DBTOOL_WAITED} seconds (see: pgrep -af DBTool). Nothing in /ctsms or the database was changed, and cron, apache2 and tomcat are started again. Let the jobs finish or end them, then run the upgrade again."
+  fi
+  sleep 5
+  DBTOOL_WAITED=$((DBTOOL_WAITED + 5))
+done
 
 ###logs and bulk-processor working folders live outside /ctsms, so the re-creation below keeps them:
 ###/var/log/ctsms (dbtool.log of cron, install/upgrade logs) and /var/lib/ctsms/bulk_processor/<project> (signup uploads, signup and ETL logs).
