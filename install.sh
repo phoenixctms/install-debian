@@ -586,7 +586,7 @@ chmod +rwx /ctsms/install/init_database.sh
 /ctsms/install/init_database.sh
 /ctsms/clearcache.sh
 
-###cron jobs get the processor time tomcat and postgresql leave (install_cron.sh restarts cron):
+###cron jobs get a small share of the processor time while tomcat and postgresql need it (install_cron.sh restarts cron):
 mkdir -p /etc/systemd/system/cron.service.d
 cp "$INSTALL_FILES/cron/ctsms.conf" /etc/systemd/system/cron.service.d/ctsms.conf
 chmod 644 /etc/systemd/system/cron.service.d/ctsms.conf
