@@ -371,14 +371,22 @@ trap on_exit EXIT
 #a config repo's SQL file that failed (the upgrade goes on):
 FAILED_SQL=()
 
-###stop services
+###stop services (which of them ran is kept: when the upgrade gives up before it changed anything, it starts those again,
+###and not a service that was stopped already, e.g. in a maintenance window)
+if [ -f /etc/default/tomcat10 ]; then
+  TOMCAT=tomcat10
+else
+  TOMCAT=tomcat9
+fi
+SERVICES_RUNNING=()
+for SERVICE in $TOMCAT apache2 cron; do
+  if systemctl is-active --quiet "$SERVICE"; then
+    SERVICES_RUNNING+=("$SERVICE")
+  fi
+done
 systemctl stop cron
 systemctl stop apache2
-if [ -f /etc/default/tomcat10 ]; then
-  systemctl stop tomcat10
-else
-  systemctl stop tomcat9
-fi
+systemctl stop $TOMCAT
 ###stopping cron and tomcat does not end the dbtool runs they started (job dispatcher, jobs from the Jobs tab). A run that
 ###goes on while /ctsms and the database are changed fails or works with half of the old version, so they finish first.
 DBTOOL_RUNNING='org\.phoenixctms\.ctsms\.executable\.DBTool'
@@ -391,15 +399,11 @@ while pgrep -f "$DBTOOL_RUNNING" >/dev/null; do
   fi
   if [ "$DBTOOL_WAITED" -ge "${DBTOOL_WAIT_MAX:-3600}" ]; then
     #nothing in /ctsms or the database was changed yet
-    if [ -f /etc/default/tomcat10 ]; then
-      systemctl start tomcat10
-    else
-      systemctl start tomcat9
-    fi
-    systemctl start apache2
-    systemctl start cron
+    for SERVICE in "${SERVICES_RUNNING[@]}"; do
+      systemctl start "$SERVICE"
+    done
     UPGRADE_DONE=1
-    die "dbtool jobs are still running after ${DBTOOL_WAITED} seconds (see: pgrep -af DBTool). Nothing in /ctsms or the database was changed, and cron, apache2 and tomcat are started again. Let the jobs finish or end them, then run the upgrade again."
+    die "dbtool jobs are still running after ${DBTOOL_WAITED} seconds (see: pgrep -af DBTool). Nothing in /ctsms or the database was changed. The services that ran before are started again (${SERVICES_RUNNING[*]:-none}). Let the jobs finish or end them, then run the upgrade again."
   fi
   sleep 5
   DBTOOL_WAITED=$((DBTOOL_WAITED + 5))
