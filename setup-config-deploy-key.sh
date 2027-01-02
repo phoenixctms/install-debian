@@ -27,7 +27,7 @@ EXPECTED_FPS=(
 )
 
 if ! command -v ssh-keygen >/dev/null 2>&1; then
-  apt-get -q -y -o=Dpkg::Use-Pty=0 install openssh-client
+  apt-get -q -y -o=Dpkg::Use-Pty=0 -o=DPkg::Lock::Timeout=600 install openssh-client
 fi
 
 mkdir -p "$SSH_DIR"

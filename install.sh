@@ -245,11 +245,11 @@ require_upgrade_sources() {
 }
 
 ###install some general packages
-apt-get -q -o=Dpkg::Use-Pty=0 update
-#apt-get -q -y -o=Dpkg::Use-Pty=0 install open-vm-tools
-#apt-get -q -y -o=Dpkg::Use-Pty=0 install net-tools
-#apt-get -q -y -o=Dpkg::Use-Pty=0 install mc htop pg_activity
-apt-get -q -y -o=Dpkg::Use-Pty=0 install sudo wget ca-certificates curl lsb-release gnupg
+apt-get -q -o=Dpkg::Use-Pty=0 -o=DPkg::Lock::Timeout=600 update
+#apt-get -q -y -o=Dpkg::Use-Pty=0 -o=DPkg::Lock::Timeout=600 install open-vm-tools
+#apt-get -q -y -o=Dpkg::Use-Pty=0 -o=DPkg::Lock::Timeout=600 install net-tools
+#apt-get -q -y -o=Dpkg::Use-Pty=0 -o=DPkg::Lock::Timeout=600 install mc htop pg_activity
+apt-get -q -y -o=Dpkg::Use-Pty=0 -o=DPkg::Lock::Timeout=600 install sudo wget ca-certificates curl lsb-release gnupg
 
 ###verify branch and config repo before creating users or fetching sources
 require_upgrade_sources
@@ -259,7 +259,7 @@ if [ -n "$CONFIG_REPO" ] && [ -z "$TOKEN" ]; then
     die "CONFIG_REPO is set without TOKEN, but deploy key not found: ${KEY}. Run /ctsms/setup-config-deploy-key.sh (as your normal user; it will sudo) and add the public key as a read-only GitHub deploy key, or pass a TOKEN for PAT mode."
   fi
   if ! command -v git >/dev/null 2>&1 || ! command -v ssh >/dev/null 2>&1; then
-    apt-get -q -y -o=Dpkg::Use-Pty=0 install git openssh-client
+    apt-get -q -y -o=Dpkg::Use-Pty=0 -o=DPkg::Lock::Timeout=600 install git openssh-client
   fi
   require_config_repo_ssh "$KEY"
 fi
@@ -300,7 +300,7 @@ fetch_archive bulk-processor phoenixctms/bulk-processor
 fetch_archive ctsms phoenixctms/ctsms
 
 ###sync time
-apt-get -q -y -o=Dpkg::Use-Pty=0 install openntpd
+apt-get -q -y -o=Dpkg::Use-Pty=0 -o=DPkg::Lock::Timeout=600 install openntpd
 ntpd -s
 
 ###create 'ctsms' user
@@ -355,17 +355,17 @@ cp "$INSTALL_FILES/setup-config-deploy-key.sh" /ctsms/setup-config-deploy-key.sh
 chmod 755 /ctsms/setup-config-deploy-key.sh
 
 ###install OpenJDK 17
-#apt-get -q -y -o=Dpkg::Use-Pty=0 install wget apt-transport-https gpg
+#apt-get -q -y -o=Dpkg::Use-Pty=0 -o=DPkg::Lock::Timeout=600 install wget apt-transport-https gpg
 #wget -qO - https://packages.adoptium.net/artifactory/api/gpg/key/public | gpg --dearmor | tee /etc/apt/trusted.gpg.d/adoptium.gpg > /dev/null
 #echo "deb https://packages.adoptium.net/artifactory/deb $(awk -F= '/^VERSION_CODENAME/{print$2}' /etc/os-release) main" | tee /etc/apt/sources.list.d/adoptium.list
 #apt update
-#apt-get -q -y -o=Dpkg::Use-Pty=0 install temurin-17-jdk
+#apt-get -q -y -o=Dpkg::Use-Pty=0 -o=DPkg::Lock::Timeout=600 install temurin-17-jdk
 
 ###install OpenJDK 21
-apt-get -q -y -o=Dpkg::Use-Pty=0 install default-jdk
+apt-get -q -y -o=Dpkg::Use-Pty=0 -o=DPkg::Lock::Timeout=600 install default-jdk
 
 ###install tomcat10
-apt-get -q -y -o=Dpkg::Use-Pty=0 install libservlet3.1-java tomcat10
+apt-get -q -y -o=Dpkg::Use-Pty=0 -o=DPkg::Lock::Timeout=600 install libservlet3.1-java tomcat10
 systemctl stop tomcat10
 #allow tomcat writing to /ctsms/external_files:
 usermod --append --groups ctsms tomcat
@@ -395,7 +395,7 @@ cp "$INSTALL_FILES/tomcat/jakartaee-migration-1.0.8-bin.tar.gz" /ctsms/jakartaee
 tar -xvzf /ctsms/jakartaee-migration-1.0.8-bin.tar.gz -C /usr/share/java
 
 ###build phoenix
-apt-get -q -y -o=Dpkg::Use-Pty=0 install git maven
+apt-get -q -y -o=Dpkg::Use-Pty=0 -o=DPkg::Lock::Timeout=600 install git maven
 rm /ctsms/build/ -rf
 mkdir /ctsms/build
 cd /ctsms/build
@@ -429,7 +429,7 @@ else
 fi
 
 ###install postgres 17
-apt-get -q -y -o=Dpkg::Use-Pty=0 install postgresql postgresql-plperl
+apt-get -q -y -o=Dpkg::Use-Pty=0 -o=DPkg::Lock::Timeout=600 install postgresql postgresql-plperl
 ###database password: random, kept in the secret store as database_password (the config refers to it with
 ###secret:database_password); readable by tomcat and the signup web app through the ctsms group
 DATABASE_PASSWORD=$(head -c 1024 /dev/urandom | tr -dc 'A-Za-z0-9')
@@ -459,7 +459,7 @@ sed -r -i "s|#*join_collapse_limit.*|join_collapse_limit = 1|" /etc/postgresql/1
 systemctl restart postgresql
 
 ###enable ssh and database remote access
-#apt-get -q -y -o=Dpkg::Use-Pty=0 install ssh
+#apt-get -q -y -o=Dpkg::Use-Pty=0 -o=DPkg::Lock::Timeout=600 install ssh
 #sed -r -i "s|#*listen_addresses.*|listen_addresses = '*'|" /etc/postgresql/17/main/postgresql.conf
 #echo -e "host\tall\tall\t0.0.0.0/0\tmd5\nhost\tall\tall\t::/0\tmd5" >> /etc/postgresql/17/main/pg_hba.conf
 #systemctl restart postgresql
@@ -471,14 +471,14 @@ rm /var/lib/tomcat10/webapps/ROOT/ -rf
 cp /ctsms/build/ctsms/web/target/ctsms-$VERSION-migrated.war /var/lib/tomcat10/webapps/ROOT.war
 
 ####install memcached
-#apt-get -q -y -o=Dpkg::Use-Pty=0 install memcached
+#apt-get -q -y -o=Dpkg::Use-Pty=0 -o=DPkg::Lock::Timeout=600 install memcached
 #chmod 777 /var/run/memcached
 #sed -r -i 's/-p 11211/#-p 11211/' /etc/memcached.conf
 #sed -r -i 's/-l 127\.0\.0\.1/-s \/var\/run\/memcached\/memcached.sock -a 0666/' /etc/memcached.conf
 #systemctl restart memcached
 
 ####install redis
-apt-get -q -y -o=Dpkg::Use-Pty=0 install redis-server
+apt-get -q -y -o=Dpkg::Use-Pty=0 -o=DPkg::Lock::Timeout=600 install redis-server
 sudo sed -i 's/^port .*/port 0/' /etc/redis/redis.conf
 sudo sed -i 's/^# unixsocket \/.*$/unixsocket \/var\/run\/redis\/redis-server.sock/' /etc/redis/redis.conf
 sudo sed -i 's/^# unixsocketperm .*$/unixsocketperm 770/' /etc/redis/redis.conf
@@ -487,7 +487,7 @@ sudo systemctl restart redis-server
 sudo systemctl enable redis-server
 
 ###install bulk-processor
-apt-get -q -y -o=Dpkg::Use-Pty=0 install \
+apt-get -q -y -o=Dpkg::Use-Pty=0 -o=DPkg::Lock::Timeout=600 install \
 libarchive-zip-perl \
 libconfig-any-perl \
 libdata-dump-perl \
@@ -550,7 +550,7 @@ cpanminus
 #libcache-memcached-perl \
 #libdancer-session-memcached-perl \
 if [ "$(lsb_release -d | grep -Ei 'debian')" ]; then
-  apt-get -q -y -o=Dpkg::Use-Pty=0 install libsys-cpuaffinity-perl
+  apt-get -q -y -o=Dpkg::Use-Pty=0 -o=DPkg::Lock::Timeout=600 install libsys-cpuaffinity-perl
 else
   cpanm Sys::CpuAffinity
   cpanm threads::shared
