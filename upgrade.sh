@@ -287,7 +287,7 @@ rm -rf "$DOWNLOADS"
 mkdir -p "$INSTALL_FILES" "$DOWNLOADS/config"
 
 if ! command -v git >/dev/null 2>&1 || ! command -v ssh >/dev/null 2>&1; then
-  apt-get -q -y -o=Dpkg::Use-Pty=0 install git openssh-client
+  apt-get -q -y -o=Dpkg::Use-Pty=0 -o=DPkg::Lock::Timeout=600 install git openssh-client
 fi
 
 ###config: public default | PAT (TOKEN set) | SSH deploy key (CONFIG_REPO set, TOKEN empty)
@@ -581,13 +581,13 @@ else
 fi
 
 ###install or remove packages
-#apt-get -q -y -o=Dpkg::Use-Pty=0 install postgresql-plperl-17
+#apt-get -q -y -o=Dpkg::Use-Pty=0 -o=DPkg::Lock::Timeout=600 install postgresql-plperl-17
 if ! dpkg-query -W -f='${Status}' libgd-perl 2>/dev/null | grep -q 'install ok installed'; then
   # optional (signup FILE image thumbnails), so a failed install does not abort the upgrade:
-  apt-get -q -y -o=Dpkg::Use-Pty=0 install libgd-perl || echo "WARN: libgd-perl could not be installed, the signup shows no image thumbnails." >&2
+  apt-get -q -y -o=Dpkg::Use-Pty=0 -o=DPkg::Lock::Timeout=600 install libgd-perl || echo "WARN: libgd-perl could not be installed, the signup shows no image thumbnails." >&2
 fi
 if ! dpkg-query -W -f='${Status}' libspreadsheet-parsexlsx-perl 2>/dev/null | grep -q 'install ok installed'; then
-  apt-get -q -y -o=Dpkg::Use-Pty=0 install libspreadsheet-parsexlsx-perl
+  apt-get -q -y -o=Dpkg::Use-Pty=0 -o=DPkg::Lock::Timeout=600 install libspreadsheet-parsexlsx-perl
 fi
 sudo -u postgres psql -v ON_ERROR_STOP=1 ctsms < /ctsms/build/ctsms/core/db/dbtool.sql
 
